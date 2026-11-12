@@ -25,7 +25,7 @@ Every Git command here is rule 1 read-only inspection; no `/git-approval` needed
 - For every path in TOUCHED: every `AGENTS.md` from the repo root down to its directory, plus every file those AGENTS.md tell agents to load. Always, when present at the repo root: `CODING_STANDARDS.md`, `CONTRIBUTING.md`, `CLAUDE.md`. Always: `~/.omp/agent/skills/code-review/rules.md`. List absolute paths; precedence nearest AGENTS.md > root docs > rules.md.
 
 ## 5. Run setup
-FABLE=anthropic/claude-fable-5-1
+FABLE=anthropic/claude-fable-5-2
 ASTRA=openai-codex/gpt-6-astra
 
 Model routing (C8):

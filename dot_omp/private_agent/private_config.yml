@@ -1,47 +1,24 @@
 modelRoles:
   default: anthropic/claude-opus-5-5:high
   implementation: anthropic/claude-opus-5-5:high
-  research: openai-codex/gpt-5.6-sol:medium
+  research: openai-codex/gpt-6.1-sol:medium
   review: openai-codex/gpt-6-astra:xhigh
-  plan: anthropic/claude-fable-5-1:high
-  merge: anthropic/claude-fable-5-1:high
+  plan: anthropic/claude-fable-5-2:high
+  merge: anthropic/claude-fable-5-2:high
   slow: "@review"
   advisor: "@review"
-  judge: typesafe/jev-latest
+  judge: anthropic/claude-fable-5-2:high
+  web: web/perplexity
+  tiny: anthropic/claude-haiku-5-5:high
 browser:
-  headless: false
-providers:
-  webSearchOrder:
-    - perplexity
-    - gemini
-    - anthropic
-    - codex
-    - xai
-    - zai
-    - exa
-    - tinyfish
-    - jina
-    - kagi
-    - tavily
-    - firecrawl
-    - brave
-    - kimi
-    - parallel
-    - synthetic
-    - searxng
-    - startpage
-    - duckduckgo
-    - ecosia
-    - google
-    - mojeek
-    - public
+  headless: true
 symbolPreset: nerd
 theme:
   dark: dark-monokai
-setupVersion: 2
+setupVersion: 3
 emojiAutocomplete: false
 memory:
-  backend: hindsight
+  backend: "off"
 hindsight:
   bankId: null
   scoping: per-project
@@ -49,19 +26,43 @@ hindsight:
   retainOverlapTurns: 0
 extensions:
   - ~/.omp/agent/opencode-prefix-shortcuts.ts
-  - ~/.omp/agent/tmux-assistant-resurrect.ts
 tier:
   openai: priority
 retry:
   modelFallback: false
   usageAwareFallback: false
   fallbackChains:
-    {}
+    web:
+      - google-gemini-cli/gemini-2.5-flash
+      - google-antigravity/gemini-2.5-flash
+      - google/gemini-2.5-flash
+      - anthropic/claude-haiku-4-5
+      - openai-codex/gpt-5.6-luna
+      - xai/grok-4.5
+      - web/zai
+      - web/exa
+      - web/tinyfish
+      - web/jina
+      - web/kagi
+      - web/tavily
+      - web/firecrawl
+      - web/brave
+      - web/kimi
+      - web/parallel
+      - web/synthetic
+      - web/searxng
+      - web/startpage
+      - web/duckduckgo
+      - web/ecosia
+      - web/google
+      - web/mojeek
+      - web/public
+      - web/hosted
 dev:
   autoqaConsent: denied
 defaultThinkingLevel: auto
 find:
-  enabled: true
+  enabled: "on"
 composer:
   shape: box
 task:
@@ -75,3 +76,11 @@ task:
     security-reviewer: "@review"
     scout: "@research"
     librarian: "@research"
+claudeResets:
+  autoRedeem5h: "yes"
+  autoRedeemWeekly: "yes"
+codexResets:
+  autoRedeem5h: "yes"
+  autoRedeemWeekly: "yes"
+update:
+  auto: true

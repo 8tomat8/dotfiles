@@ -13,10 +13,10 @@ sh -c "$(curl -fsLS get.chezmoi.io)" -- init --apply 8tomat8/dotfiles
 This repository contains configuration for:
 
 - **Shell**: zsh (with oh-my-zsh and plugins)
-- **Terminal**: tmux, alacritty, herdr (with local `equalize-splits` plugin)
+- **Terminal**: ghostty, herdr (with local `equalize-splits` plugin)
 - **Git**: git configuration and global ignore
 - **Editor**: neovim (AstroNvim), Zed (keymaps and tasks), IdeaVim
-- **AI Tools**: OpenCode, oh-my-pi (`~/.omp/agent`: config, agents, commands, skills, extensions), shared agent skills (`~/.agents/skills`)
+- **AI Tools**: oh-my-pi (`~/.omp/agent`: config, agents, commands, skills, extensions), shared agent skills (`~/.agents/skills`)
 - **CLI Tools**: btop, television, pgcli, lsd, lspmux, tuicr
 - **Version Management**: asdf plugin bootstrap (no global `.tool-versions` tracked)
 - **Package Management**: Homebrew (Brewfile)
@@ -27,7 +27,6 @@ The following files are ignored and must be set up manually:
 
 - `~/.npmrc` — npm auth token
 - `~/.sentryclirc` — sentry auth token
-- `~/.config/opencode/opencode.json` — OpenCode API keys
 - `~/.config/gh/hosts.yml` — GitHub auth (run `gh auth login`)
 - `~/.config/zed/settings.json` — Zed settings with API keys
 - `~/.zsh_secrets` — local-only env secrets (e.g. `HINDSIGHT_API_URL`, `HINDSIGHT_API_TOKEN` for oh-my-pi memory); sourced by `~/.zshrc` if present, `chmod 600`
@@ -55,4 +54,3 @@ The following files are ignored and must be set up manually:
 The following are automatically fetched by chezmoi:
 - oh-my-zsh
 - zsh-history-substring-search
-- alacritty themes

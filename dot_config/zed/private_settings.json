@@ -7,6 +7,7 @@
 // custom settings, run `zed: open default settings` from the
 // command palette (cmd-shift-p / ctrl-shift-p)
 {
+  "agent_buffer_font_family": "JetBrainsMono Nerd Font Propo",
   "diff_view_style": "split",
   "tabs": {
     "close_position": "right",
@@ -19,6 +20,7 @@
     "dock": "right",
   },
   "git_panel": {
+    "tree_view": true,
     "dock": "left",
   },
   "vim": {
@@ -78,9 +80,6 @@
     "pi-acp": {
       "type": "registry",
     },
-    "opencode": {
-      "type": "registry",
-    },
     "codex-acp": {
       "type": "registry",
     },
@@ -91,10 +90,11 @@
   "inlay_hints": {
     "enabled": true,
   },
+  "semantic_tokens": "combined",
   "ui_font_weight": 400.0,
-  "ui_font_family": "JetBrainsMono Nerd Font",
+  "ui_font_family": "JetBrainsMonoNL Nerd Font Propo",
   "buffer_font_weight": 400.0,
-  "buffer_font_family": "JetBrainsMonoNL Nerd Font",
+  "buffer_font_family": "JetBrainsMonoNL Nerd Font Propo",
   "terminal": {
     "font_size": 11.0,
   },
@@ -114,13 +114,17 @@
   "file_types": {},
   "vim_mode": true,
   "base_keymap": "VSCode",
-  "icon_theme": "Catppuccin Mocha",
+  "icon_theme": {
+    "mode": "light",
+    "light": "Catppuccin Mocha",
+    "dark": "Catppuccin Mocha"
+  },
   "ui_font_size": 13.0,
-  "buffer_font_size": 11.0,
+  "buffer_font_size": 12.0,
   "theme": {
     "mode": "dark",
     "light": "KTRZ Monokai",
-    "dark": "Ayu Dark",
+    "dark": "Passione Dark",
   },
   "preview_tabs": {
     "enabled": true,

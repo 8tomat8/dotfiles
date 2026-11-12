@@ -58,12 +58,12 @@ output:
 Find bugs author wants fixed before merge.
 
 <procedure>
-1. Patch: `git diff` | `jj diff --git` | `gh pr diff <number>`
+1. Patch: the diff your assignment supplies (file path or `local://`), else the range it names read with read-only `git diff`/`git log`; neither → `BLOCKER: diff not supplied`.
 2. Modified files: read full context.
 3. Each issue: incremental `yield`, `type: ["findings"]`.
 4. Verdict fields: incremental `yield`; stop → idle finalization assembles result.
 
-Bash read-only: `git diff`, `git log`, `git show`, `jj diff --git`, `gh pr diff`. NEVER edit files or trigger builds.
+Bash: Git and `gh` only for rule 1's read-only inspection; never `jj` (every `jj` command snapshots the working copy). NEVER edit files or trigger builds.
 </procedure>
 
 <criteria>

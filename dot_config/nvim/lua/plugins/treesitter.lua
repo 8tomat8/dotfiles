@@ -12,7 +12,6 @@ return {
       ensure_installed = {
         "lua",
         "vim",
-        "starlark", -- Bazel BUILD files
       },
     },
   },

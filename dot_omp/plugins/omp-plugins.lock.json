@@ -1,0 +1,35 @@
+{
+  "plugins": {
+    "pi-agent-browser": {
+      "version": "0.1.0",
+      "enabledFeatures": null,
+      "enabled": true
+    },
+    "pi-superpowers": {
+      "version": "0.2.0",
+      "enabledFeatures": null,
+      "enabled": true
+    },
+    "superpowers": {
+      "version": "6.1.1",
+      "enabledFeatures": null,
+      "enabled": true
+    },
+    "omp-collapsed-blocks": {
+      "version": "0.1.0",
+      "enabledFeatures": null,
+      "enabled": true
+    },
+    "@dietrichgebert/ponytail": {
+      "version": "4.9.0",
+      "enabledFeatures": null,
+      "enabled": true
+    },
+    "@joelazar/pi-tuicr": {
+      "version": "1.1.0",
+      "enabledFeatures": null,
+      "enabled": true
+    }
+  },
+  "settings": {}
+}

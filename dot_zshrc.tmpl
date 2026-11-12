@@ -71,7 +71,7 @@ HYPHEN_INSENSITIVE="true"
 # Example format: plugins=(rails git textmate ruby lighthouse)
 # Add wisely, as too many plugins slow down shell startup.
 plugins=(
-  git asdf docker-compose extract z zsh-history-substring-search
+  git asdf kubectl aws docker-compose helm extract z zsh-history-substring-search
 )
 
 source $ZSH/oh-my-zsh.sh
@@ -145,12 +145,16 @@ export PATH="{{ .chezmoi.homeDir }}/.local/share/solana/install/active_release/b
 export PATH=~/.local/bin:$PATH
 # Rust
 export PATH=~/.cargo/bin:$PATH
+export CARGO_INCREMENTAL=0
 . "$HOME/.cargo/env"
 # Go bin PATH
 export PATH=~/Projects/go/bin:$PATH
 export GOPATH=~/Projects/go
-# Opencode
-export PATH=$HOME/.opencode/bin:$PATH
+# bun
+export BUN_INSTALL="$HOME/.bun"
+export PATH="$BUN_INSTALL/bin:$PATH"
+[ -s "$BUN_INSTALL/_bun" ] && source "$BUN_INSTALL/_bun"
+export CURL_SSL_BACKEND=secure-transport
 
 # Local secrets (not managed by chezmoi)
 [[ -r ~/.zsh_secrets ]] && source ~/.zsh_secrets
@@ -160,10 +164,20 @@ alias tig=lazygit
 alias lado=lazydocker
 alias :q=exit
 alias otp='ykman oath accounts code -s '
-alias omo=oh-my-opencode
-alias oc=opencode
 alias ccl="cargo clippy --workspace --all-targets --all-features -- --deny warnings"
 alias pp="pnpm install && pnpm ios --device"
+alias ppa="pnpm install && pnpm android --device"
+alias ppi="pnpm install && pnpm ios --device"
+alias ppb="pnpm prebuild --clean"
+alias cc=claude
+alias ccp="claude -p"
+review() { gh pr checkout "$1" && tuicr pr "$1"; }
+aws-shell() {
+  aws sso login --profile "$1" || return
+  eval "$(aws configure export-credentials --profile "$1" --format env)"
+  aws sso logout      # revokes the portal token and wipes ~/.aws/sso/cache and ~/.aws/cli/cache
+  PS1="[aws:$1] $PS1"
+}
 
 export GPG_TTY=$(tty)
 
@@ -177,4 +191,7 @@ esac
 # pnpm end
 {{- end }}
 
-{{- if lookPath "thefuck" }}{{ "\n" }}eval $(thefuck --alias){{ "\n" }}{{- end }}
+fuck() { fc -ln -1 | command fuck; }
+
+# omp: draw images via Kitty graphics (Ghostty -> herdr kitty_graphics).
+export PI_FORCE_IMAGE_PROTOCOL=kitty

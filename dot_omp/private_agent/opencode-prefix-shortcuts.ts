@@ -1,9 +1,11 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { homedir } from "node:os";
+import { findCrewRun, readBoardPane, BoardStateMalformed } from "./skills/crewit/board/shared.ts";
 
-type PrefixChoice = "model" | "compact" | "tuicr" | undefined;
+type PrefixChoice = "model" | "compact" | "tuicr" | "board" | undefined;
 
 const OPT_X_RAW = "≈";
+const crewBin = `${homedir()}/.omp/agent/skills/crewit/bin/crew`;
 
 class OptXPrefixPrompt {
 	private readonly done: (choice: PrefixChoice) => void;
@@ -13,7 +15,7 @@ class OptXPrefixPrompt {
 	}
 
 	render(): readonly string[] {
-		return ["Opt+X prefix: m model | c compact | t tuicr | Esc cancel"];
+		return ["Opt+X prefix: m model | c compact | t tuicr | h crew board | Esc cancel"];
 	}
 
 	handleInput(data: string): void {
@@ -31,6 +33,9 @@ class OptXPrefixPrompt {
 				return;
 			case "t":
 				this.done("tuicr");
+				return;
+			case "h": // q (Topics window) / o (Agents overview) stay deferred: no case
+				this.done("board");
 				return;
 		}
 	}
@@ -98,10 +103,34 @@ async function runPrefix(pi: ExtensionAPI, ctx: ExtensionContext | ExtensionComm
 		if (!captured.handler) throw new Error("pi-tuicr registered no /tuicr command");
 		await captured.handler("", ctx);
 	}
+
+	if (choice === "board") {
+		const run = findCrewRun(ctx.sessionManager.getSessionId());
+		if (!run) {
+			ctx.ui.notify("No crew run for this session (crew init first)", "warning");
+			return;
+		}
+		if (run.crewEnv.COORD_PANE !== process.env.HERDR_PANE_ID) {
+			ctx.ui.notify("This pane is not the run's coordinator pane", "warning");
+			return;
+		}
+		let sub: "open" | "hide";
+		try {
+			sub = readBoardPane(run.dir) ? "hide" : "open";
+		} catch (e) {
+			if (e instanceof BoardStateMalformed) throw new Error(`crew board state malformed: ${e.message}`);
+			throw e;
+		}
+		// pi.exec resolves on non-zero exit; without this check runPrefixOnce's catch never sees an ordinary H failure
+		const r = await pi.exec(crewBin, ["board", run.crewEnv.RUN, sub]);
+		if (r.code !== 0 || r.killed) throw new Error(`crew board ${sub}: exit ${r.code}${r.killed ? " (killed)" : ""}: ${(r.stderr || r.stdout).trim()}`);
+	}
 }
 
 export default function opencodePrefixShortcuts(pi: ExtensionAPI): void {
 	let prefixOpen = false;
+	// the unsubscribe returned by ctx.ui.onTerminalInput; each re-registration first removes the previous listener
+	let rawPrefixUnsubscribe: (() => void) | undefined;
 
 	const runPrefixOnce = (ctx: ExtensionContext | ExtensionCommandContext): void => {
 		if (prefixOpen) return;
@@ -113,14 +142,21 @@ export default function opencodePrefixShortcuts(pi: ExtensionAPI): void {
 			});
 	};
 
-	pi.on("session_start", (_event, ctx) => {
+	// the ONLY onTerminalInput call site: the host clears extension terminal-input listeners before /new, /resume and
+	// extension-driven switches/branches but emits session_start once per process, so re-register after each transition
+	const registerRawPrefix = (ctx: ExtensionContext): void => {
 		if (!ctx.hasUI) return;
-		ctx.ui.onTerminalInput(data => {
+		rawPrefixUnsubscribe?.();
+		rawPrefixUnsubscribe = ctx.ui.onTerminalInput(data => {
 			if (data !== OPT_X_RAW) return undefined;
 			runPrefixOnce(ctx);
 			return { consume: true };
 		});
-	});
+	};
+
+	pi.on("session_start", (_event, ctx) => registerRawPrefix(ctx));
+	pi.on("session_switch", (_event, ctx) => registerRawPrefix(ctx));
+	pi.on("session_branch", (_event, ctx) => registerRawPrefix(ctx));
 
 	pi.registerShortcut("alt+x", {
 		description: "Open opencode-style Opt+X prefix shortcuts",

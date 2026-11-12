@@ -25,6 +25,7 @@ pass_environment = [
   "!ITERM_*",
   "!KITTY_*",
   "!ALACRITTY_*",
+  "!GHOSTTY_*",
   "!WEZTERM_*",
   "!LC_TERMINAL*",
   "!NVIM",

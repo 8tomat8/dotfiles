@@ -1,0 +1,68 @@
+query Viewer { viewer { login } }
+
+fragment ReactionFields on Reactable {
+  reactions(first: 10) { totalCount nodes { id content createdAt user { login } } } }
+
+fragment ReviewCommentFields on PullRequestReviewComment {
+  id databaseId url createdAt publishedAt lastEditedAt body isMinimized minimizedReason outdated
+  viewerDidAuthor authorAssociation author { login } editor { login }
+  replyTo { id } pullRequestReview { id databaseId state }
+  originalCommit { oid } commit { oid } path subjectType originalLine originalStartLine line startLine diffHunk
+  ...ReactionFields }
+
+fragment ThreadFields on PullRequestReviewThread {
+  id path line startLine originalLine originalStartLine diffSide startDiffSide subjectType
+  isResolved isOutdated isCollapsed viewerCanReply viewerCanResolve resolvedBy { login } }
+
+query Threads($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    id url headRefOid updatedAt
+    reviewThreads(first: 100, after: $endCursor) {
+      totalCount pageInfo { hasNextPage endCursor }
+      nodes { ...ThreadFields
+              comments(first: 100) { totalCount nodes { ...ReviewCommentFields } } } } } } }
+
+query ThreadComments($id: ID!, $endCursor: String) {
+  node(id: $id) { ... on PullRequestReviewThread { ...ThreadFields
+    comments(first: 100, after: $endCursor) { totalCount pageInfo { hasNextPage endCursor }
+      nodes { ...ReviewCommentFields } } } } }
+
+query Comments($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    headRefOid updatedAt
+    comments(first: 100, after: $endCursor) { totalCount pageInfo { hasNextPage endCursor }
+      nodes { id databaseId url createdAt lastEditedAt body isMinimized minimizedReason
+              viewerDidAuthor authorAssociation author { login } editor { login } ...ReactionFields } } } } }
+
+query Reviews($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    headRefOid updatedAt
+    reviews(first: 100, after: $endCursor) { totalCount pageInfo { hasNextPage endCursor }
+      nodes { id databaseId url state body submittedAt lastEditedAt isMinimized minimizedReason
+              viewerDidAuthor authorAssociation author { login } editor { login } commit { oid } ...ReactionFields } } } } }
+
+query Reactions($id: ID!, $endCursor: String) {
+  node(id: $id) { ... on Reactable { id
+    reactions(first: 100, after: $endCursor) { totalCount pageInfo { hasNextPage endCursor }
+      nodes { id content createdAt user { login } } } } } }
+
+query Commits($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    headRefOid updatedAt
+    commits(first: 100, after: $endCursor) { totalCount pageInfo { hasNextPage endCursor }
+      nodes { id commit { oid committedDate authoredDate messageHeadline } } } } } }
+
+query ForcePushes($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    headRefOid updatedAt
+    timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], first: 100, after: $endCursor) {
+      totalCount filteredCount pageInfo { hasNextPage endCursor }
+      nodes { ... on HeadRefForcePushedEvent { id createdAt actor { login } beforeCommit { oid } afterCommit { oid } } } } } } }
+
+query Commit($owner: String!, $name: String!, $expression: String!) {
+  repository(owner: $owner, name: $name) { object(expression: $expression) { ... on Commit { id oid committedDate messageHeadline } } } }
+
+query Blob($owner: String!, $name: String!, $expression: String!) {
+  repository(owner: $owner, name: $name) { object(expression: $expression) {
+    ... on Blob { id oid byteSize isBinary isTruncated text }
+    ... on Tree { id oid entries { name type mode oid } } } } }

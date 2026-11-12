@@ -8,6 +8,10 @@ start-at-login = false
 # https://nikitabobko.github.io/AeroSpace/goodies#disable-hide-app
 automatically-unhide-macos-hidden-apps = true
 
+# Sketchybar integration
+after-startup-command = ['exec-and-forget sketchybar']
+exec-on-workspace-change = ['/bin/bash', '-c', 'sketchybar --trigger aerospace_workspace_change FOCUSED_WORKSPACE=$AEROSPACE_FOCUSED_WORKSPACE']
+
 # Default layout — fullscreen-friendly for one-window workspaces
 default-root-container-layout = 'tiles'
 default-root-container-orientation = 'auto'
@@ -22,6 +26,9 @@ enable-normalization-opposite-orientation-for-nested-containers = true
 # Mouse follows focus
 on-focused-monitor-changed = ['move-mouse monitor-lazy-center']
 
+# Drop ghost tiles left by windows AeroSpace missed closing (upstream #1257)
+on-focus-changed = ['exec-and-forget ~/.local/bin/aerospace-ghost-gc']
+
 # Key mapping
 [key-mapping]
 preset = 'qwerty'
@@ -29,13 +36,16 @@ preset = 'qwerty'
 # Gaps — minimal (user runs fullscreen)
 [gaps]
 inner.horizontal = 0
-inner.vertical = 0
-outer.left = 0
-outer.bottom = 0
-outer.top = 0
-outer.right = 0
+inner.vertical   = 0
+outer.left       = 0
+outer.bottom     = 0
+outer.top        = 0
+outer.right      = 0
 
 [mode.main.binding]
+# (bindings filled by Tasks 4 and 5)
+ctrl-cmd-b = 'exec-and-forget ~/.config/sketchybar/scripts/toggle_external_bar.sh'
+
 # === KEYBINDS:WORKSPACES ===
 ctrl-cmd-1 = 'workspace 1'
 ctrl-cmd-2 = 'workspace 2'
@@ -80,6 +90,7 @@ ctrl-cmd-shift-l = 'move right'
 # when only one window is foregrounded). Mnemonic: 't' = tile.
 # ctrl-cmd-f is FORBIDDEN (macOS native fullscreen); ctrl-cmd-t has no macOS conflict.
 ctrl-cmd-t = 'layout tiles accordion'
+ctrl-cmd-w = 'close'
 
 # i3-style resize mode: ctrl-cmd-r enters, then hjkl resize (vim axes), esc/enter exits.
 ctrl-cmd-r = 'mode resize'
@@ -94,50 +105,46 @@ enter = 'mode main'
 esc = 'mode main'
 
 # === MONITOR-ASSIGNMENT ===
-# When external present: WS1-10 on MPG321UX OLED, sketch on built-in.
+# When external present: WS1-10 on external (MPG321UX OLED or PG27UCDM), sketch on built-in.
 # When undocked: all WS collapse to built-in via fallback.
 [workspace-to-monitor-force-assignment]
-1 = ['MPG321UX OLED', 'built-in']
-2 = ['MPG321UX OLED', 'built-in']
-3 = ['MPG321UX OLED', 'built-in']
-4 = ['MPG321UX OLED', 'built-in']
-5 = ['MPG321UX OLED', 'built-in']
-6 = ['MPG321UX OLED', 'built-in']
-7 = ['MPG321UX OLED', 'built-in']
-8 = ['MPG321UX OLED', 'built-in']
-9 = ['MPG321UX OLED', 'built-in']
-10 = ['MPG321UX OLED', 'built-in']
+1 = ['MPG321UX|PG27UCDM', 'built-in']
+2 = ['MPG321UX|PG27UCDM', 'built-in']
+3 = ['MPG321UX|PG27UCDM', 'built-in']
+4 = ['MPG321UX|PG27UCDM', 'built-in']
+5 = ['MPG321UX|PG27UCDM', 'built-in']
+6 = ['MPG321UX|PG27UCDM', 'built-in']
+7 = ['MPG321UX|PG27UCDM', 'built-in']
+8 = ['MPG321UX|PG27UCDM', 'built-in']
+9 = ['MPG321UX|PG27UCDM', 'built-in']
+10 = ['MPG321UX|PG27UCDM', 'built-in']
 sketch = ['built-in']
 
 # === WINDOW-ROUTING ===
 
 [[on-window-detected]]
-if.app-id = 'org.mozilla.firefox'
-run = 'move-node-to-workspace 1'
+    if.app-id = 'org.mozilla.firefox'
+    run = 'move-node-to-workspace 1'
 
 [[on-window-detected]]
-if.app-id = 'com.google.Chrome'
-run = 'move-node-to-workspace 1'
+    if.app-id = 'com.google.Chrome'
+    run = 'move-node-to-workspace 1'
 
 [[on-window-detected]]
-if.app-id = 'org.alacritty'
-run = 'move-node-to-workspace 2'
+    if.app-id = 'com.mitchellh.ghostty'
+    run = 'move-node-to-workspace 2'
 
 [[on-window-detected]]
-if.app-id = 'com.mitchellh.ghostty'
-run = 'move-node-to-workspace 2'
+    if.app-id = 'com.apple.Terminal'
+    run = 'move-node-to-workspace 2'
 
 [[on-window-detected]]
-if.app-id = 'com.apple.Terminal'
-run = 'move-node-to-workspace 2'
+    if.app-id = 'com.todesktop.230313mzl4w4u92'
+    run = 'move-node-to-workspace 3'
 
 [[on-window-detected]]
-if.app-id = 'com.todesktop.230313mzl4w4u92'
-run = 'move-node-to-workspace 3'
-
-[[on-window-detected]]
-if.app-id = 'dev.zed.Zed'
-run = 'move-node-to-workspace 3'
+    if.app-id = 'dev.zed.Zed'
+    run = 'move-node-to-workspace 3'
 
 # Fleet: uncomment when installed
 # [[on-window-detected]]
@@ -154,36 +161,36 @@ run = 'move-node-to-workspace 3'
 #     run = 'move-node-to-workspace 3'
 
 [[on-window-detected]]
-if.app-id = 'net.cozic.joplin-desktop'
-run = 'move-node-to-workspace 4'
+    if.app-id = 'net.cozic.joplin-desktop'
+    run = 'move-node-to-workspace 4'
 
 [[on-window-detected]]
-if.app-id = 'com.linear'
-run = 'move-node-to-workspace 4'
+    if.app-id = 'com.linear'
+    run = 'move-node-to-workspace 4'
 
 [[on-window-detected]]
-if.app-id = 'com.anthropic.claudefordesktop'
-run = 'move-node-to-workspace 5'
+    if.app-id = 'com.anthropic.claudefordesktop'
+    run = 'move-node-to-workspace 5'
 
 [[on-window-detected]]
-if.app-id = 'com.openai.chat'
-run = 'move-node-to-workspace 5'
+    if.app-id = 'com.openai.codex'
+    run = 'layout floating'
 
 [[on-window-detected]]
-if.app-id = 'com.tidal.desktop'
-run = 'move-node-to-workspace 7'
+    if.app-id = 'com.tidal.desktop'
+    run = 'move-node-to-workspace 7'
 
 [[on-window-detected]]
-if.app-id = 'com.apple.iCal'
-run = ['move-node-to-workspace 8', 'layout h_tiles']
+    if.app-id = 'com.apple.iCal'
+    run = ['move-node-to-workspace 8', 'layout h_tiles']
 
 [[on-window-detected]]
-if.app-id = 'com.cron.electron'
-run = ['move-node-to-workspace 8', 'layout h_tiles']
+    if.app-id = 'com.cron.electron'
+    run = ['move-node-to-workspace 8', 'layout h_tiles']
 
 [[on-window-detected]]
-if.app-id = 'com.apple.mail'
-run = ['move-node-to-workspace 8', 'layout h_tiles']
+    if.app-id = 'com.apple.mail'
+    run = ['move-node-to-workspace 8', 'layout h_tiles']
 
 # Notion Mail: uncomment when installed
 # [[on-window-detected]]
@@ -191,16 +198,16 @@ run = ['move-node-to-workspace 8', 'layout h_tiles']
 #     run = 'move-node-to-workspace 8'
 
 [[on-window-detected]]
-if.app-id = 'com.tinyspeck.slackmacgap'
-run = 'move-node-to-workspace 9'
+    if.app-id = 'com.tinyspeck.slackmacgap'
+    run = 'move-node-to-workspace 9'
 
 [[on-window-detected]]
-if.app-id = 'ru.keepcoder.Telegram'
-run = ['move-node-to-workspace 10', 'layout h_tiles']
+    if.app-id = 'ru.keepcoder.Telegram'
+    run = ['move-node-to-workspace 10', 'layout h_tiles']
 
 [[on-window-detected]]
-if.app-id = 'net.whatsapp.WhatsApp'
-run = ['move-node-to-workspace 10', 'layout h_tiles']
+    if.app-id = 'net.whatsapp.WhatsApp'
+    run = ['move-node-to-workspace 10', 'layout h_tiles']
 
 # === LAYOUT-AND-FLOATING ===
 # Layout strategy for this configuration:
@@ -237,13 +244,13 @@ run = ['move-node-to-workspace 10', 'layout h_tiles']
 #    Add more app-ids here as the need is observed in real use.
 
 [[on-window-detected]]
-if.app-id = 'com.apple.systempreferences'
-run = 'layout floating'
+    if.app-id = 'com.apple.systempreferences'
+    run = 'layout floating'
 
 [[on-window-detected]]
-if.app-id = 'com.apple.finder'
-run = 'layout floating'
+    if.app-id = 'com.apple.finder'
+    run = 'layout floating'
 
 [[on-window-detected]]
-if.app-id = 'com.apple.ActivityMonitor'
-run = 'layout floating'
+    if.app-id = 'com.apple.ActivityMonitor'
+    run = 'layout floating'

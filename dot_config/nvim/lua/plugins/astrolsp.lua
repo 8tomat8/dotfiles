@@ -33,7 +33,7 @@ return {
   opts = {
     -- Configuration table of features provided by AstroLSP
     features = {
-      codelens = true, -- enable/disable codelens refresh on start
+      codelens = false, -- enable/disable codelens refresh on start
       inlay_hints = true, -- enable/disable inlay hints on start
       semantic_tokens = true, -- enable/disable semantic token highlighting
     },
@@ -53,7 +53,6 @@ return {
     },
     -- enable servers that you already have installed without mason
     servers = {
-      "starlark_rust", -- Bazel/Starlark LSP (install via: cargo install starlark)
       "oxlint", -- uses node_modules/.bin/oxlint when present, needs .oxlintrc.json
       "oxfmt", -- uses node_modules/.bin/oxfmt when present, needs .oxfmtrc.json
     },

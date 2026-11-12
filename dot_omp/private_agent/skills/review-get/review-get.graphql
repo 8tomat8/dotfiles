@@ -1,0 +1,30 @@
+query Viewer { viewer { login } }
+
+query Threads($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    id url headRefOid
+    reviewThreads(first: 100, after: $endCursor) {
+      totalCount pageInfo { hasNextPage endCursor }
+      nodes { id path line originalLine startLine diffSide subjectType isResolved isOutdated isCollapsed viewerCanReply viewerCanResolve resolvedBy { login }
+        comments(first: 100) { totalCount nodes { id databaseId url createdAt body isMinimized minimizedReason outdated author { login } replyTo { id databaseId } pullRequestReview { id databaseId state } diffHunk } } } } } } }
+
+query ThreadComments($id: ID!, $endCursor: String) {
+  node(id: $id) { ... on PullRequestReviewThread { id
+    comments(first: 100, after: $endCursor) { totalCount pageInfo { hasNextPage endCursor }
+      nodes { id databaseId url createdAt body isMinimized minimizedReason outdated author { login } replyTo { id databaseId } pullRequestReview { id databaseId state } } } } } }
+
+query Comments($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    comments(first: 100, after: $endCursor) { totalCount pageInfo { hasNextPage endCursor }
+      nodes { id databaseId url createdAt body isMinimized minimizedReason author { login } } } } } }
+
+query Reviews($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviews(first: 100, after: $endCursor) { totalCount pageInfo { hasNextPage endCursor }
+      nodes { id databaseId url state body submittedAt author { login } commit { oid } isMinimized } } } } }
+
+mutation Reply($threadId: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) { comment { id databaseId url createdAt } } }
+
+mutation Resolve($threadId: ID!) {
+  resolveReviewThread(input: { threadId: $threadId }) { thread { id isResolved } } }

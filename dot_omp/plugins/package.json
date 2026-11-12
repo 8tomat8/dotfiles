@@ -1,0 +1,11 @@
+{
+  "name": "omp-plugins",
+  "private": true,
+  "dependencies": {
+    "@dietrichgebert/ponytail": "https://github.com/DietrichGebert/ponytail",
+    "@joelazar/pi-tuicr": "npm:@joelazar/pi-tuicr",
+    "pi-agent-browser": "^0.1.0",
+    "pi-superpowers": "https://github.com/coctostan/pi-superpowers",
+    "superpowers": "https://github.com/obra/superpowers"
+  }
+}

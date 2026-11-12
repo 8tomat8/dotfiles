@@ -71,9 +71,31 @@ description = "review the agent's last reply"
 
 [terminal]
 new_cwd = "follow"
+# Forward pane images to the outer terminal (needs Kitty-graphics outer: kitty, not Alacritty).
+kitty_graphics = true
 
 [ui]
 agent_panel_sort = "spaces"
+
+# Herdr playback off: ~/.omp/agent/extensions/herdr-omp-coordinator.ts plays sounds and reports
+# $coordinator_state_icon for the coordinator pane only, so worker panes stay silent.
+[ui.sound]
+enabled = false
+
+[ui.sidebar.spaces]
+rows = [
+  ["$coordinator_state_icon", "workspace", { token = "$coordinator_state_text", dim = true, rules = [
+    { equals = "blocked", fg = "#f38ba8", dim = false },
+    { equals = "error",   fg = "#f38ba8", dim = false, bold = true },
+    { equals = "retry",   fg = "#f9e2af", dim = false },
+  ] }],
+  ["branch", "git_status", { token = "$dirty", fg = "#f38ba8" }],
+  [
+    { token = "$pr", rules = [{ contains = "✗", fg = "#f38ba8", bold = true }, { contains = "💬", fg = "#f38ba8", bold = true }, { contains = "✓", fg = "#a6e3a1" }, { contains = "merged", dim = true }] },
+    { token = "$ci", rules = [{ contains = "✗", fg = "#f38ba8", bold = true }, { contains = "…", fg = "#f9e2af" }, { contains = "✓", fg = "#a6e3a1" }] },
+    { token = "$test_result", rules = [{ contains = "✗", fg = "#f38ba8", bold = true }, { contains = "✓", fg = "#a6e3a1" }] },
+  ],
+]
 
 [advanced]
 # Ghostty-backed panes count bytes, not lines: ~1 KB/line at ~120 cols, so this

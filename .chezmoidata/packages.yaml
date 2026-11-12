@@ -29,4 +29,3 @@ go_tools:
 
 npm_globals:
   - bash-language-server
-  - oh-my-opencode

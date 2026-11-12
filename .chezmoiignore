@@ -2,7 +2,6 @@
 .npmrc
 .sentryclirc
 .zsh_secrets
-.config/opencode/opencode.json
 .config/gh/
 .aws/
 .gnupg/
@@ -30,18 +29,10 @@
 .gradle/
 .asdf/
 .oh-my-zsh/
-.tmux/plugins/
 .local/share/nvim/
-.local/share/opencode/
 
 # chezmoi internal state
 .config/chezmoi/
-
-# OpenCode auto-generated
-.config/opencode/node_modules/
-.config/opencode/bun.lock
-.config/opencode/ocx.lock
-.config/opencode/*.bak.*
 
 # oh-my-pi runtime state
 .omp/agent/*.db
@@ -54,6 +45,32 @@
 .omp/agent/predict/
 .omp/agent/baselines/
 .omp/agent/extensions/herdr-omp-agent-state.ts
+.omp/agent/last-changelog-version
+.omp/agent/crewit/
+.omp/crewit/
+.omp/*.db
+.omp/*.db-*
+.omp/*.lock
+.omp/autoresearch/
+.omp/cache/
+.omp/logs/
+.omp/natives/
+.omp/puppeteer/
+.omp/run/
+.omp/ssh-control/
+.omp/webcache/
+.omp/install-id
+.omp/remote-host
+.omp/gpu_cache.json
+.omp/plugins/cache/
+.omp/plugins/node_modules/
+.omp/plugins/bun.lock
+
+# Work-internal (public repo): keep local only
+.omp/agent/skills/code-review/rules.md
+.omp/agent/skills/live-testing-a-branch/
+.omp/agent/rules/*
+!.omp/agent/rules/dispatch-requires-vocabulary-check.md
 
 # herdr runtime state and GitHub-installed plugins
 .config/herdr/*.log
@@ -64,10 +81,13 @@
 .config/herdr/.plugins.lock
 .config/herdr/release-notes.json
 .config/herdr/plugins/github/
+.config/herdr/*.sock.*
+.config/herdr/session-snapshots/
+.config/herdr/plugins/config/
 
 # Headless machines — skip desktop-only configs
 {{ if .headless }}
-.config/alacritty/
+.config/ghostty/
 .config/zed/
 .ideavimrc
 {{ end }}

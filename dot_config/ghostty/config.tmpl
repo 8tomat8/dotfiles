@@ -1,0 +1,113 @@
+# Ported from ~/.config/alacritty/alacritty.toml (equivalences from ~/.config/kitty/kitty.conf).
+# Ghostty is only a renderer here: herdr owns panes/tabs/sessions, so Ghostty's own
+# tabs, splits, quick terminal and shortcuts are off.
+
+command = {{ .chezmoi.homeDir }}/.local/bin/herdr
+shell-integration = none
+confirm-close-surface = false
+quit-after-last-window-closed = true
+window-save-state = never
+# No Sparkle update prompts; the Homebrew cask (Caskroom/ghostty) owns updates.
+auto-update = off
+
+# Window
+macos-option-as-alt = true
+background-opacity = 0.9
+window-padding-x = 0
+window-padding-y = 0
+# Leftover space split evenly around the grid like Kitty (placement_strategy center).
+window-padding-balance = true
+# Also disables native macOS tabs.
+window-decoration = none
+# The window shadow brings macOS's 1pt gray window rim; Kitty's borderless window has neither.
+macos-window-shadow = false
+resize-overlay = never
+
+# Font (Ghostty rounds the 13.2px advance to 13px, same as Alacritty: no cell adjust)
+font-family = JetBrainsMono Nerd Font Mono
+font-style-bold = SemiBold
+font-style-italic = Italic
+font-style-bold-italic = Medium Italic
+# Alacritty never draws ligatures.
+font-feature = -calt, -liga, -dlig
+font-size = 11
+# Kitty's macOS text_composition_strategy (platform = gamma 1.7, contrast 30%) inks
+# glyphs heavier; unthickened Ghostty text measured ~23% less ink, i.e. dimmer.
+font-thicken = true
+# Measured against Kitty side by side: 160 -> 0.96x Kitty's ink, 188 -> 1.00x, 255 -> 1.05x.
+font-thicken-strength = 188
+# JetBrainsMono Nerd Font Mono ships U+26A1 (nf-oct-zap), the only one of the 1219
+# Emoji_Presentation codepoints it covers (ghostty +show-face), so it beat Apple
+# Color Emoji; Kitty draws it as color emoji. The rest already resolve to Apple Color Emoji.
+font-codepoint-map = U+26A1=Apple Color Emoji
+
+# Lines cap = Alacritty's history. The 50MB default byte cap would cut in first
+# past ~95 cols (8B/cell, 50e6 / 65535 rows), so the lines cap alone governs.
+scrollback-limit-lines = 65535
+scrollback-limit-bytes = unlimited
+
+# Cursor: bar, blinking forever
+cursor-style = bar
+cursor-style-blink = true
+
+# Mouse: hide while typing; cmd+click opens URLs (link-url default).
+mouse-hide-while-typing = true
+# Alacritty on macOS has no selection clipboard, so middle-click PasteSelection
+# pastes the system clipboard (and selecting copies nothing: copy-on-select default none).
+middle-click-action = clipboard-paste
+link-previews = false
+# Alacritty pastes without confirmation.
+clipboard-paste-protection = false
+
+# Theme: Monokai Charcoal
+background = #000000
+foreground = #FFFFFF
+palette = 0=#1a1a1a
+palette = 1=#f4005f
+palette = 2=#98e024
+palette = 3=#fa8419
+palette = 4=#9d65ff
+palette = 5=#f4005f
+palette = 6=#58d1eb
+palette = 7=#c4c5b5
+palette = 8=#625e4c
+palette = 9=#f4005f
+palette = 10=#98e024
+palette = 11=#e0d561
+palette = 12=#9d65ff
+palette = 13=#f4005f
+palette = 14=#58d1eb
+palette = 15=#f6f6ef
+
+# Shortcuts: drop Ghostty's defaults (tabs/splits/etc.), keep only what Alacritty had.
+# cmd+h / cmd+m have no Ghostty action; the macOS app menu provides them.
+keybind = clear
+keybind = super+c=copy_to_clipboard:plain
+# Cmd+V: paste text normally; with no text on the clipboard (e.g. an image) the paste
+# isn't performable, so cmd+v reaches herdr as a key and omp's app.clipboard.pasteImage
+# (macOS default: Ctrl+V, Cmd+V) reads the image itself. Same split as kitty's paste.py.
+keybind = performable:super+v=paste_from_clipboard
+keybind = super+q=quit
+keybind = super+n=new_window
+keybind = super+w=close_window
+keybind = super+==increase_font_size:1
+keybind = super++=increase_font_size:1
+keybind = super+-=decrease_font_size:1
+
+# Same raw bytes Alacritty sent, so herdr/omp see identical input.
+keybind = shift+enter=text:\x1b\r
+# Ctrl+Tab -> CSI-u (omp app.plan.toggle).
+keybind = ctrl+tab=text:\x1b[9;5u
+# F2 -> legacy SS3 Q (herdr new_workspace).
+keybind = f2=text:\x1bOQ
+# Cmd+1..9,0 -> CSI-u with Super (herdr switch_tab / last tab).
+keybind = super+1=text:\x1b[49;9u
+keybind = super+2=text:\x1b[50;9u
+keybind = super+3=text:\x1b[51;9u
+keybind = super+4=text:\x1b[52;9u
+keybind = super+5=text:\x1b[53;9u
+keybind = super+6=text:\x1b[54;9u
+keybind = super+7=text:\x1b[55;9u
+keybind = super+8=text:\x1b[56;9u
+keybind = super+9=text:\x1b[57;9u
+keybind = super+0=text:\x1b[48;9u

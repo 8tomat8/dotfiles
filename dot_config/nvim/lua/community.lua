@@ -23,6 +23,6 @@ return {
   -- Used in other projects
   { import = "astrocommunity.pack.go" },
 
-  -- Secondary (sites/dawn/v1)
+  -- Secondary
   { import = "astrocommunity.pack.tailwindcss" },
 }
