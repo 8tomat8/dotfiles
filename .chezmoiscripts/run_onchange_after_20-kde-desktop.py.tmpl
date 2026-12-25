@@ -85,8 +85,8 @@ if key("Meta+Ctrl+Q") not in lock_codes:
 config("kcminputrc", "Keyboard", KeyRepeat="repeat", RepeatDelay="205", RepeatRate="36")
 
 # CapsLock types Menu, so it can be a shortcut without toggling caps. A stock option on purpose:
-# KWin does not read ~/.config/xkb.
-config("kxkbrc", "Layout", Use="true", LayoutList="us,ru", ResetOldOptions="true", Options="caps:menu")
+# KWin does not read ~/.config/xkb. WinClass: each app keeps its own last layout.
+config("kxkbrc", "Layout", Use="true", LayoutList="us,ru", ResetOldOptions="true", Options="caps:menu", SwitchMode="WinClass")
 # Alt+Space switches the layout (KRunner keeps its other keys); Cmd+Space, not Cmd alone, opens the launcher
 krunner_id, krunner_codes = actions("org.kde.krunner.desktop")["_launch"]
 set_codes(krunner_id, [c for c in krunner_codes if c != key("Alt+ ")])
