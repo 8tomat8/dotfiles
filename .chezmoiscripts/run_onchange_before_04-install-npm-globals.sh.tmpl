@@ -3,6 +3,6 @@
 if command -v npm &> /dev/null; then
   echo "Installing npm global packages..."
   {{ range .npm_globals -}}
-  npm install -g {{ . }}
+  npm install -g {{ if eq $.chezmoi.os "linux" }}--prefix "$HOME/.local" {{ end }}{{ . }}
   {{ end -}}
 fi

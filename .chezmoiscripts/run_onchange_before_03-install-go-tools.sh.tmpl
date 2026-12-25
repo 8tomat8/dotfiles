@@ -5,4 +5,7 @@ if command -v go &> /dev/null; then
   {{ range .go_tools -}}
   go install {{ . }}
   {{ end -}}
+  {{ if eq .chezmoi.os "linux" -}}
+  go install github.com/rakyll/hey@latest
+  {{ end -}}
 fi

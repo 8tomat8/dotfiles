@@ -1,19 +1,36 @@
 onboarding = false
+{{- /* cmd+... on Linux: the default shortcuts of Rex for Mac, until Rex has a Linux app */}}
+{{- $rex := eq .chezmoi.os "linux" }}
 [keys]
 prefix = "ctrl+space"
-focus_pane_left = ["prefix+h", "alt+h"]
-focus_pane_down = ["prefix+j", "alt+j"]
-focus_pane_up = ["prefix+k", "alt+k"]
-focus_pane_right = ["prefix+l", "alt+l"]
+focus_pane_left = ["prefix+h", "alt+h"{{ if $rex }}, "cmd+alt+left"{{ end }}]
+focus_pane_down = ["prefix+j", "alt+j"{{ if $rex }}, "cmd+alt+down"{{ end }}]
+focus_pane_up = ["prefix+k", "alt+k"{{ if $rex }}, "cmd+alt+up"{{ end }}]
+focus_pane_right = ["prefix+l", "alt+l"{{ if $rex }}, "cmd+alt+right"{{ end }}]
 previous_workspace = ["alt+comma", "shift+up"]
 next_workspace = ["alt+period", "shift+down"]
-new_workspace = ["prefix+shift+n", "f2"]
+new_workspace = ["prefix+shift+n", "f2"{{ if $rex }}, "cmd+n"{{ end }}]
 rename_workspace = ["prefix+shift+w", "f8"]
-split_vertical = ["prefix+v", "ctrl+f2"]
-split_horizontal = ["prefix+minus", "shift+f2"]
-close_pane = ["prefix+x", "ctrl+q"]
-zoom = ["prefix+z", "shift+esc"]
+split_vertical = ["prefix+v", "ctrl+f2"{{ if $rex }}, "cmd+d"{{ end }}]
+split_horizontal = ["prefix+minus", "shift+f2"{{ if $rex }}, "cmd+shift+d"{{ end }}]
+close_pane = ["prefix+x", "ctrl+q"{{ if $rex }}, "cmd+w"{{ end }}]
+zoom = ["prefix+z", "shift+esc"{{ if $rex }}, "cmd+shift+enter"{{ end }}]
 switch_tab = ["prefix+1..9", "cmd+1..9"]
+{{- if $rex }}
+new_tab = ["prefix+c", "cmd+t"]
+close_tab = ["prefix+shift+x", "cmd+alt+w"]
+next_tab = ["prefix+n", "cmd+shift+]"]
+previous_tab = ["prefix+p", "cmd+shift+["]
+move_tab_previous = "ctrl+shift+up"
+move_tab_next = "ctrl+shift+down"
+cycle_pane_next = ["prefix+tab", "cmd+]"]
+cycle_pane_previous = ["prefix+shift+tab", "cmd+["]
+workspace_picker = ["prefix+w", "cmd+k"]
+goto = ["prefix+g", "cmd+p", "cmd+shift+p"]
+edit_scrollback = ["prefix+e", "cmd+shift+c"]
+toggle_sidebar = ["prefix+b", "cmd+/"]
+settings = ["prefix+s", "cmd+comma"]
+{{- end }}
 
 # Reorder workspaces (tmux swap-window -t -1/+1). The CLI has no `workspace move`,
 # so send the raw socket request; insert_index counts slots before removal, hence
@@ -70,12 +87,19 @@ command = "annotate.last"
 description = "review the agent's last reply"
 
 [terminal]
+{{- if $rex }}
+default_shell = "/usr/bin/zsh"
+{{- end }}
 new_cwd = "follow"
 # Forward pane images to the outer terminal (needs Kitty-graphics outer: kitty, not Alacritty).
 kitty_graphics = true
 
 [ui]
 agent_panel_sort = "spaces"
+{{- if $rex }}
+prompt_new_tab_name = false
+{{- end }}
+pane_gaps = false
 
 # Herdr playback off: ~/.omp/agent/extensions/herdr-omp-coordinator.ts plays sounds and reports
 # $coordinator_state_icon for the coordinator pane only, so worker panes stay silent.

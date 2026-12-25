@@ -5,4 +5,7 @@ if command -v cargo &> /dev/null; then
   {{ range .cargo_tools -}}
   cargo install {{ . }} --locked 2>/dev/null || cargo install {{ . }}
   {{ end -}}
+  {{ if eq .chezmoi.os "linux" -}}
+  cargo install --locked --git https://codeberg.org/p2502/lspmux lspmux
+  {{ end -}}
 fi

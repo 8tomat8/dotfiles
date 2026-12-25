@@ -1,0 +1,12 @@
+{
+  "KPackageStructure": "KWin/Script",
+  "KPlugin": {
+    "Id": "aerospace-port",
+    "Name": "AeroSpace port",
+    "Description": "Workspaces, monitor assignment and window routing from ~/.aerospace.toml",
+    "License": "MIT",
+    "Version": "1.0"
+  },
+  "X-Plasma-API": "javascript",
+  "X-Plasma-MainScript": "code/main.js"
+}

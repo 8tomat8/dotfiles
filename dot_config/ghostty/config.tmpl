@@ -3,6 +3,10 @@
 # tabs, splits, quick terminal and shortcuts are off.
 
 command = {{ .chezmoi.homeDir }}/.local/bin/herdr
+{{ if eq .chezmoi.os "linux" -}}
+# A session started before `chsh` still exports the old login shell.
+env = SHELL=/usr/bin/zsh
+{{ end -}}
 shell-integration = none
 confirm-close-surface = false
 quit-after-last-window-closed = true
@@ -30,7 +34,11 @@ font-style-italic = Italic
 font-style-bold-italic = Medium Italic
 # Alacritty never draws ligatures.
 font-feature = -calt, -liga, -dlig
+{{ if eq .chezmoi.os "darwin" -}}
 font-size = 11
+{{ else -}}
+font-size = 10
+{{ end -}}
 # Kitty's macOS text_composition_strategy (platform = gamma 1.7, contrast 30%) inks
 # glyphs heavier; unthickened Ghostty text measured ~23% less ink, i.e. dimmer.
 font-thicken = true
@@ -39,7 +47,7 @@ font-thicken-strength = 188
 # JetBrainsMono Nerd Font Mono ships U+26A1 (nf-oct-zap), the only one of the 1219
 # Emoji_Presentation codepoints it covers (ghostty +show-face), so it beat Apple
 # Color Emoji; Kitty draws it as color emoji. The rest already resolve to Apple Color Emoji.
-font-codepoint-map = U+26A1=Apple Color Emoji
+font-codepoint-map = U+26A1={{ if eq .chezmoi.os "darwin" }}Apple Color Emoji{{ else }}Noto Color Emoji{{ end }}
 
 # Lines cap = Alacritty's history. The 50MB default byte cap would cut in first
 # past ~95 cols (8B/cell, 50e6 / 65535 rows), so the lines cap alone governs.
@@ -87,9 +95,16 @@ keybind = super+c=copy_to_clipboard:plain
 # isn't performable, so cmd+v reaches herdr as a key and omp's app.clipboard.pasteImage
 # (macOS default: Ctrl+V, Cmd+V) reads the image itself. Same split as kitty's paste.py.
 keybind = performable:super+v=paste_from_clipboard
+{{ if eq .chezmoi.os "linux" -}}
+# By key position, so they also work in the Russian layout
+keybind = super+key_c=copy_to_clipboard:plain
+keybind = performable:super+key_v=paste_from_clipboard
+{{ end -}}
 keybind = super+q=quit
+{{ if eq .chezmoi.os "darwin" -}}
 keybind = super+n=new_window
 keybind = super+w=close_window
+{{ end -}}
 keybind = super+==increase_font_size:1
 keybind = super++=increase_font_size:1
 keybind = super+-=decrease_font_size:1

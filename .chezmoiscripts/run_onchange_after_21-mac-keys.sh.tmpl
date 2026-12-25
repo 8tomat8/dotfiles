@@ -1,0 +1,130 @@
+{{ if and (eq .chezmoi.os "linux") (not .headless) -}}
+#!/bin/bash
+# Mac-style Cmd shortcuts: Super+C/V/X/Z/... act as Ctrl+... in every app except terminals and Zed,
+# which get Super itself (herdr, Alacritty, Ghostty and Zed bind it). Needs `pacman -S keyd python-dbus python-gobject`.
+# Emergency stop if the keyboard ever misbehaves: Backspace+Escape+Enter.
+set -euo pipefail
+command -v keyd >/dev/null || { echo "keyd is not installed, skipping Mac-style shortcuts"; exit 0; }
+[[ $EUID == 0 ]] || exec sudo /bin/bash "$0"
+umask 022
+{{- $plain := list "a" "b" "c" "d" "f" "g" "i" "j" "k" "l" "n" "o" "p" "r" "s" "t" "u" "v" "w" "x" "z" "0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "-" "=" "," "/" "enter" }}
+{{- $all := concat $plain (list "q" "[" "]" "left" "right" "up" "down") }}
+
+install -d /etc/keyd
+cat > /etc/keyd/default.conf <<'EOF'
+# Written by chezmoi (21-mac-keys). By default Super is plain Super; keyd-mac.service swaps in the
+# [mac] layer while an app that wants it has focus.
+[ids]
+*
+# YubiKey: it types one-time passwords as a keyboard
+-1050:0407
+
+[mac:M]
+{{- range $plain }}
+{{ . }} = C-{{ . }}
+{{- end }}
+q = A-f4
+[ = A-left
+] = A-right
+left = home
+right = end
+up = C-home
+down = C-end
+
+# Kept for KDE: overview, clipboard history, screenshots
+[mac+shift]
+4 = M-S-4
+w = M-S-w
+v = M-S-v
+s = M-S-s
+[ = C-S-tab
+] = C-tab
+
+# AeroSpace keys (Ctrl+Super+...) and Super+Alt+... stay as they are
+[mac+control]
+{{- range $all }}
+{{ . }} = C-M-{{ . }}
+{{- end }}
+
+[mac+alt]
+{{- range $all }}
+{{ . }} = A-M-{{ . }}
+{{- end }}
+
+[mac+control+shift]
+{{- range $all }}
+{{ . }} = C-M-S-{{ . }}
+{{- end }}
+
+[mac+control+alt]
+{{- range $all }}
+{{ . }} = C-M-A-{{ . }}
+{{- end }}
+
+[mac+alt+shift]
+{{- range $all }}
+{{ . }} = M-A-S-{{ . }}
+{{- end }}
+EOF
+keyd check
+
+# keyd's socket can run commands as root, so the user must not get the keyd group. Instead this service
+# alone has it, reads rules only root can write, and takes nothing but window names from the session.
+conf=/etc/keyd/session
+install -d $conf/.config/keyd
+install -o {{ .chezmoi.username }} -m 600 /dev/null $conf/.config/keyd/app.lock
+cat > $conf/.config/keyd/app.conf <<'EOF'
+# Later sections win. Classes are lower case with other characters turned into dashes.
+[*]
+leftmeta = layer(mac)
+rightmeta = layer(mac)
+
+[firefox]
+{{- range $n := list 1 2 3 4 5 6 7 8 9 }}
+mac.{{ $n }} = A-{{ $n }}
+{{- end }}
+{{ range list "alacritty" "com-mitchellh-ghostty" "dev-zed-zed" "org-kde-konsole" }}
+[{{ . }}]
+leftmeta = layer(meta)
+rightmeta = layer(meta)
+# for a Super already held when focus arrives here: never let it become Ctrl+C
+{{- range $plain }}
+mac.{{ . }} = M-{{ . }}
+{{- end }}
+{{ end }}
+[org-kde-konsole]
+meta.c = C-S-c
+meta.v = C-S-v
+EOF
+
+cat > /etc/systemd/system/keyd-mac.service <<'EOF'
+[Unit]
+Description=Mac-style Super shortcuts, per focused app
+After=keyd.service
+Requires=keyd.service
+StartLimitIntervalSec=0
+
+[Service]
+User={{ .chezmoi.username }}
+SupplementaryGroups=keyd
+Environment=HOME=/etc/keyd/session KDE_SESSION_VERSION=6 PYTHONUNBUFFERED=1
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{{ .chezmoi.uid }}/bus
+ExecStart=/usr/bin/keyd-application-mapper
+# Super must be plain Super again whenever nobody tracks the focused app
+ExecStopPost=-/usr/bin/keyd bind reset
+# There is no session bus until login
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/keyd/session/.config/keyd/app.lock /tmp
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable keyd.service keyd-mac.service
+systemctl restart keyd.service
+systemctl restart keyd-mac.service
+{{ end -}}

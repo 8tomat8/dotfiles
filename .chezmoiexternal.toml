@@ -10,8 +10,13 @@
     stripComponents = 1
     refreshPeriod = "168h"
 
+# honukai: the ZSH_THEME used by ~/.zshrc, not bundled with oh-my-zsh
+[".oh-my-zsh/custom/themes/honukai.zsh-theme"]
+    type = "file"
+    url = "https://raw.githubusercontent.com/oskarkrawczyk/honukai-iterm-zsh/a5716fe57ba87ed4dd2b0882e0412b389672b36f/honukai.zsh-theme"
+
 # zsh-history-substring-search: oh-my-zsh custom plugin
-# (zsh-syntax-highlighting and zsh-autosuggestions are via Homebrew, not needed here)
+# (zsh-syntax-highlighting and zsh-autosuggestions are via Homebrew/pacman, not needed here)
 [".oh-my-zsh/custom/plugins/zsh-history-substring-search"]
     type = "archive"
     url = "https://github.com/zsh-users/zsh-history-substring-search/archive/master.tar.gz"

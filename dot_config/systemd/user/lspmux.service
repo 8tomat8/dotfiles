@@ -1,0 +1,13 @@
+[Unit]
+Description=lspmux shared language server multiplexer
+
+[Service]
+# rust-analyzer is spawned by this process and inherits this PATH: ~/.cargo/bin first,
+# so the rustup proxies pick each project's pinned toolchain.
+Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/.cargo/bin/lspmux server
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,12 @@
+{
+  "KPackageStructure": "Plasma/Applet",
+  "KPlugin": {
+    "Id": "dotfiles.workspaces",
+    "Name": "Workspaces",
+    "Description": "Workspace numbers with the icons of the apps on them",
+    "Icon": "preferences-desktop-virtual",
+    "License": "MIT",
+    "Version": "1.0"
+  },
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

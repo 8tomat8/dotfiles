@@ -34,7 +34,12 @@ The following files are ignored and must be set up manually:
 ## Cross-platform notes
 
 - **macOS**: Fully supported and tested.
-- **Linux**: Templated but untested.
+- **Linux**: CachyOS/Arch with KDE Plasma. System packages are not installed by chezmoi; see below.
+  - AeroSpace is ported to KWin: `~/.local/share/kwin/scripts/aerospace-port` (workspaces, monitors, routing) plus the Krohnkite tiling script. Same `ctrl-cmd` shortcuts, with `cmd` = Super; resizing is `ctrl-cmd-alt-hjkl` instead of a resize mode.
+  - lspmux runs as a systemd user service.
+  - The panel shows workspace numbers with app icons (`~/.local/share/plasma/plasmoids/dotfiles.workspaces`). Super+Space opens the launcher, Alt+Space switches between English and Russian.
+  - Super acts as Cmd: keyd turns Super+C/V/... into Ctrl+... except in terminals and Zed (`.chezmoiscripts/run_onchange_after_21-mac-keys.sh.tmpl`, applied with sudo).
+  - Alacritty and Ghostty open into herdr, which answers to the default shortcuts of Rex for Mac (`cmd` = Super) until Rex has a Linux app.
 
 ## Manual steps after bootstrap
 
@@ -47,10 +52,20 @@ The following files are ignored and must be set up manually:
 ## Package management
 
 - **macOS**: Uses Homebrew via `Brewfile`.
+- **Arch**: before `chezmoi apply`, install rustup from https://rustup.rs, the `herdr` and `asdf` release binaries into `~/.local/bin`, `uv tool install virtualenvwrapper`, and:
+  ```sh
+  sudo pacman -Syu --needed act aria2 ast-grep aws-cli-v2 bat btop bun chezmoi docker docker-compose fd fswatch fx fzf \
+    github-cli htop imagemagick ipython jq just kubectl lazydocker lazygit postgresql-libs mariadb-libs lsd mtr neovim nmap \
+    ripgrep pgcli pnpm television thefuck tuicr websocat yubikey-manager go-yq zsh zsh-autosuggestions zsh-syntax-highlighting \
+    android-tools ghostty vlc zed paru ttf-jetbrains-mono-nerd noto-fonts-emoji nodejs npm go uv openbsd-netcat \
+    wl-clipboard tree-sitter-cli sound-theme-freedesktop keyd python-dbus python-gobject
+  paru -S 1password-cli watchman-bin android-studio tidal-hifi-bin kwin-scripts-krohnkite
+  ```
 - **Tools**: cargo, go, and npm tools are installed via bootstrap scripts.
 
 ## External dependencies
 
 The following are automatically fetched by chezmoi:
-- oh-my-zsh
+- oh-my-zsh (not on macOS, where it is installed by hand)
+- honukai zsh theme
 - zsh-history-substring-search

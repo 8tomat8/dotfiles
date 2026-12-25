@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Screenshot area to clipboard
+Icon=spectacle
+# -k: taken as soon as the mouse is released, like Cmd+Shift+4 on the Mac
+Exec=/usr/bin/spectacle --region --background --nonotify --copy-image --release-capture
+NoDisplay=true

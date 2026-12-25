@@ -1,7 +1,15 @@
 #!/bin/bash
 # Hash: {{ include (joinPath .chezmoi.sourceDir "Library/LaunchAgents/org.codeberg.p2502.lspmux.plist.tmpl") | sha256sum }}
+# Hash: {{ include (joinPath .chezmoi.sourceDir "dot_config/systemd/user/lspmux.service") | sha256sum }}
 {{ if eq .chezmoi.os "darwin" -}}
 echo "Loading lspmux LaunchAgent..."
 launchctl bootout gui/$(id -u)/org.codeberg.p2502.lspmux 2>/dev/null || true
 launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/org.codeberg.p2502.lspmux.plist"
+{{ else if eq .chezmoi.os "linux" -}}
+if [ -x "$HOME/.cargo/bin/lspmux" ]; then
+  echo "Enabling lspmux user service..."
+  systemctl --user daemon-reload
+  systemctl --user enable lspmux.service
+  systemctl --user restart lspmux.service
+fi
 {{ end -}}

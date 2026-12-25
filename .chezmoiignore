@@ -28,7 +28,12 @@
 .npm/
 .gradle/
 .asdf/
+{{ if eq .chezmoi.os "darwin" }}
+# Installed by hand there; elsewhere .chezmoiexternal.toml fetches it, and ignoring it would block that.
 .oh-my-zsh/
+{{ end }}
+.oh-my-zsh/cache/
+.oh-my-zsh/log/
 .local/share/nvim/
 
 # chezmoi internal state
@@ -87,6 +92,7 @@
 
 # Headless machines — skip desktop-only configs
 {{ if .headless }}
+.config/alacritty/
 .config/ghostty/
 .config/zed/
 .ideavimrc
@@ -95,4 +101,15 @@
 # macOS-only (LaunchAgents, Application Support)
 {{ if ne .chezmoi.os "darwin" }}
 Library/
+.aerospace.toml
+{{ end }}
+
+# Linux-only (systemd user units, KWin scripts)
+{{ if ne .chezmoi.os "linux" }}
+.config/alacritty/
+.config/fontconfig/
+.config/systemd/
+.local/share/applications/
+.local/share/kwin/
+.local/share/plasma/
 {{ end }}

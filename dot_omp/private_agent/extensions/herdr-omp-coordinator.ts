@@ -1,5 +1,5 @@
 // Companion to herdr-omp-agent-state.ts (managed, untouched). Coordinator/solo sessions play sounds
-// via afplay and are the sole writer of every source omp:coordinator token ($coordinator_state_icon,
+// via afplay (pw-play on Linux) and are the sole writer of every source omp:coordinator token ($coordinator_state_icon,
 // $coordinator_state_text, $dirty, $pr, $ci, $test_result); `--worker` sessions do nothing. In-process
 // subagent instances only forward $test_result through Symbol.for("omp:coordinator").
 // Crew attention = tab labels ending " !" (crew label decision-needed), observed at agent_end.
@@ -10,6 +10,7 @@ import { type ChildProcess, execFile, spawn } from "node:child_process";
 import net from "node:net";
 import { createInterface } from "node:readline";
 
+const IS_MAC = process.platform === "darwin";
 const HERDR_ENV = process.env.HERDR_ENV;
 const paneId = process.env.HERDR_PANE_ID;
 const workspaceId = process.env.HERDR_WORKSPACE_ID;
@@ -24,9 +25,9 @@ const token = "coordinator_state_icon";
 type AgentState = "done" | "working" | "blocked" | "retry" | "error";
 const STATE_ICON: Record<AgentState, string> = { done: "✅", working: "🧠", blocked: "❓", retry: "🟡", error: "🔴" };
 const STATE_SOUND: Partial<Record<AgentState, string>> = {
-	blocked: "/System/Library/Sounds/Ping.aiff",
-	done: "/System/Library/Sounds/Glass.aiff",
-	error: "/System/Library/Sounds/Basso.aiff",
+	blocked: IS_MAC ? "/System/Library/Sounds/Ping.aiff" : "/usr/share/sounds/freedesktop/stereo/message.oga",
+	done: IS_MAC ? "/System/Library/Sounds/Glass.aiff" : "/usr/share/sounds/freedesktop/stereo/complete.oga",
+	error: IS_MAC ? "/System/Library/Sounds/Basso.aiff" : "/usr/share/sounds/freedesktop/stereo/dialog-error.oga",
 };
 // retry/error reports expire so a crashed session cannot leave a stale alarm.
 const STALE_TTL_MS = 3_600_000;
@@ -341,7 +342,7 @@ function subscribeWorkspaceFocus(onFocused: (focused: boolean) => void): () => v
 
 function playSound(state: AgentState): void {
 	const sound = STATE_SOUND[state];
-	if (sound) run("afplay", [sound]);
+	if (sound) run(IS_MAC ? "afplay" : "pw-play", [sound]);
 }
 
 function crewAttention(): Promise<"blocked" | undefined> {

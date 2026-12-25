@@ -6,6 +6,44 @@
 // To see the default key bindings run `zed: open default keymap`
 // from the command palette.
 [
+  // Zed's own macOS defaults, spelled out so Super works as Cmd on Linux too
+  {
+    "context": "Workspace",
+    "bindings": {
+      "cmd-s": "workspace::Save",
+      "cmd-p": "file_finder::Toggle",
+      "cmd-shift-p": "command_palette::Toggle",
+      "cmd-shift-f": "pane::DeploySearch",
+      "cmd-n": "workspace::NewFile",
+      "cmd-b": "workspace::ToggleLeftDock",
+      "cmd-,": "zed::OpenSettings"
+    }
+  },
+  {
+    "context": "Pane",
+    "bindings": {
+      "cmd-w": ["pane::CloseActiveItem", { "close_pinned": false }],
+      "cmd-f": "buffer_search::Deploy"
+    }
+  },
+  {
+    "context": "Editor",
+    "bindings": {
+      "cmd-c": "editor::Copy",
+      "cmd-x": "editor::Cut",
+      "cmd-v": "editor::Paste",
+      "cmd-z": "editor::Undo",
+      "cmd-shift-z": "editor::Redo",
+      "cmd-a": "editor::SelectAll"
+    }
+  },
+  {
+    "context": "Terminal",
+    "bindings": {
+      "cmd-c": "terminal::Copy",
+      "cmd-v": "terminal::Paste"
+    }
+  },
   {
     "context": "Workspace",
     "bindings": {

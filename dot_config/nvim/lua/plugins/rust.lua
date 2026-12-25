@@ -11,7 +11,7 @@
 local last_auto_restart = -math.huge
 
 -- `<Leader>lx` only reconnects to the same rust-analyzer; when that server (or the
--- lspmux daemon) is wedged, restart the launchd agent: it takes every instance
+-- lspmux daemon) is wedged, restart its launchd agent/systemd unit: it takes every instance
 -- with it (other nvims auto-reconnect cold), then start fresh clients here.
 local function lspmux_restart()
   local bufs = {}
@@ -21,10 +21,12 @@ local function lspmux_restart()
     vim.list_extend(bufs, vim.tbl_keys(client.attached_buffers))
     client:stop(true) -- requested stop: on_exit below won't auto-restart it
   end
-  local agent = ("gui/%d/org.codeberg.p2502.lspmux"):format(vim.uv.getuid())
+  local restart = vim.uv.os_uname().sysname == "Darwin"
+      and { "launchctl", "kickstart", "-k", ("gui/%d/org.codeberg.p2502.lspmux"):format(vim.uv.getuid()) }
+    or { "systemctl", "--user", "restart", "lspmux.service" }
   -- async: launchd throttles respawns to one per 10s, so a quick second restart blocks
   vim.system(
-    { "launchctl", "kickstart", "-k", agent },
+    restart,
     {},
     vim.schedule_wrap(function(res)
       local ok = res.code == 0

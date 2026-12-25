@@ -1,6 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { homedir } from "node:os";
-import { findCrewRun, readBoardPane, BoardStateMalformed } from "./skills/crewit/board/shared.ts";
 
 type PrefixChoice = "model" | "compact" | "tuicr" | "board" | undefined;
 
@@ -105,6 +104,8 @@ async function runPrefix(pi: ExtensionAPI, ctx: ExtensionContext | ExtensionComm
 	}
 
 	if (choice === "board") {
+		// Loaded on use: without crewit's board files only this choice fails, not the whole extension.
+		const { findCrewRun, readBoardPane, BoardStateMalformed } = await import("./skills/crewit/board/shared.ts");
 		const run = findCrewRun(ctx.sessionManager.getSessionId());
 		if (!run) {
 			ctx.ui.notify("No crew run for this session (crew init first)", "warning");

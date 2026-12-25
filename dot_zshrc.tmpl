@@ -74,11 +74,18 @@ plugins=(
   git asdf kubectl aws docker-compose helm extract z zsh-history-substring-search
 )
 
+{{ if eq .chezmoi.os "linux" }}
+# asdf lives here; its oh-my-zsh plugin and JAVA_HOME below need it
+export PATH=~/.local/bin:$PATH
+{{ end }}
 source $ZSH/oh-my-zsh.sh
 
 {{ if eq .chezmoi.os "darwin" }}
 source $(brew --prefix)/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
 source $(brew --prefix)/share/zsh-autosuggestions/zsh-autosuggestions.zsh
+{{ else if eq .chezmoi.os "linux" }}
+source /usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
+source /usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh
 {{ end }}
 bindkey "$terminfo[kcuu1]" history-substring-search-up
 bindkey "$terminfo[kcud1]" history-substring-search-down
@@ -127,6 +134,11 @@ export PATH=$PATH:~/Projects/android/flutter/bin
 export ANDROID_HOME=~/Library/Android/sdk
 export PATH=$PATH:$ANDROID_HOME/emulator
 export PATH=$PATH:$ANDROID_HOME/platform-tools
+{{ else if eq .chezmoi.os "linux" }}
+_java_home="$(asdf where java 2>/dev/null)" && export JAVA_HOME="$_java_home"
+unset _java_home
+export ANDROID_HOME=~/Android/Sdk
+export PATH=$PATH:~/Projects/android/flutter/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools
 {{ end }}
 
 # Python
@@ -134,6 +146,14 @@ export PYTHONBREAKPOINT=ipdb.set_trace
 export VIRTUALENVWRAPPER_PYTHON=$(which python3)
 {{ if eq .chezmoi.os "darwin" }}
 source $(brew --prefix)/bin/virtualenvwrapper.sh
+{{ else if eq .chezmoi.os "linux" }}
+# `uv tool install virtualenvwrapper`: its own venv holds the wrapper and virtualenv
+_vew=~/.local/share/uv/tools/virtualenvwrapper/bin
+if [[ -r $_vew/virtualenvwrapper.sh ]]; then
+  export VIRTUALENVWRAPPER_PYTHON=$_vew/python VIRTUALENVWRAPPER_VIRTUALENV=$_vew/virtualenv
+  source $_vew/virtualenvwrapper.sh
+fi
+unset _vew
 {{ end }}
 
 # Solana
@@ -154,7 +174,9 @@ export GOPATH=~/Projects/go
 export BUN_INSTALL="$HOME/.bun"
 export PATH="$BUN_INSTALL/bin:$PATH"
 [ -s "$BUN_INSTALL/_bun" ] && source "$BUN_INSTALL/_bun"
+{{- if eq .chezmoi.os "darwin" }}
 export CURL_SSL_BACKEND=secure-transport
+{{- end }}
 
 # Local secrets (not managed by chezmoi)
 [[ -r ~/.zsh_secrets ]] && source ~/.zsh_secrets
@@ -184,6 +206,14 @@ export GPG_TTY=$(tty)
 {{- if eq .chezmoi.os "darwin" }}
 # pnpm
 export PNPM_HOME="{{ .chezmoi.homeDir }}/Library/pnpm"
+case ":$PATH:" in
+*":$PNPM_HOME:"*) ;;
+*) export PATH="$PNPM_HOME:$PATH" ;;
+esac
+# pnpm end
+{{- else if eq .chezmoi.os "linux" }}
+# pnpm
+export PNPM_HOME="{{ .chezmoi.homeDir }}/.local/share/pnpm"
 case ":$PATH:" in
 *":$PNPM_HOME:"*) ;;
 *) export PATH="$PNPM_HOME:$PATH" ;;

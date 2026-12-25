@@ -1,0 +1,193 @@
+{{ if eq .chezmoi.os "linux" -}}
+#!/usr/bin/env python3
+# KDE Plasma counterpart of dot_aerospace.toml: 10 desktops + sketch, tiling (Krohnkite), shortcuts.
+# Shortcuts go through D-Bus: KWin owns kglobalshortcutsrc and overwrites edits to the file.
+# KWin script hash: {{ include (joinPath .chezmoi.sourceDir "dot_local/share/kwin/scripts/aerospace-port/contents/code/main.js") | sha256sum }}
+import json
+import re
+import subprocess
+import sys
+import time
+
+MODS = {"Shift": 0x02000000, "Ctrl": 0x04000000, "Alt": 0x08000000, "Meta": 0x10000000}
+NAMED = {"F4": 0x01000033, "Menu": 0x01000055}
+
+
+def busctl(service, path, iface, method, *args):
+    cmd = ["busctl", "--user", "--json=short", "call", service, path, iface, method, *map(str, args)]
+    out = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+    return json.loads(out)["data"] if out.strip() else None
+
+
+def kwin_up():
+    return subprocess.run(["busctl", "--user", "status", "org.kde.KWin"], capture_output=True).returncode == 0
+
+
+def key(seq):
+    *mods, last = seq.split("+")
+    return sum(MODS[m] for m in mods) | (NAMED.get(last) or ord(last.upper()))
+
+
+def actions(component):
+    path = "/component/" + re.sub(r"\W", "_", component)
+    rows = busctl("org.kde.kglobalaccel", path, "org.kde.kglobalaccel.Component", "allShortcutInfos")[0]
+    return {r[0]: ([component, r[0], r[3], r[1]], [k for k in r[6] if k]) for r in rows}
+
+
+def set_codes(action_id, codes, new=False):
+    args = [a for c in codes for a in (4, c, 0, 0, 0)]
+    # A new action listens to its keys only once marked present (2); 4 = use these keys, not stored ones
+    method, signature, flags = ("setShortcutKeys", "asa(ai)u", [6]) if new else ("setForeignShortcutKeys", "asa(ai)", [])
+    busctl("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel", method,
+           signature, 4, *action_id, len(codes), *args, *flags)
+
+
+def config(file, group, **entries):
+    for name, value in entries.items():
+        subprocess.run(["kwriteconfig6", "--notify", "--file", file, "--group", group, "--key", name, value], check=True)
+
+
+if not kwin_up():
+    sys.exit("KWin is not running; run `chezmoi apply` again from a Plasma session")
+
+# Desktops, one current desktop per monitor
+wanted = [str(n) for n in range(1, 11)] + ["sketch"]
+prop = ("org.kde.KWin", "/VirtualDesktopManager", "org.freedesktop.DBus.Properties", "Get", "ss",
+        "org.kde.KWin.VirtualDesktopManager", "desktops")
+desktops = busctl(*prop)[0]["data"]
+for i, name in enumerate(wanted):
+    if i < len(desktops):
+        busctl("org.kde.KWin", "/VirtualDesktopManager", "org.kde.KWin.VirtualDesktopManager",
+               "setDesktopName", "ss", desktops[i][1], name)
+    else:
+        busctl("org.kde.KWin", "/VirtualDesktopManager", "org.kde.KWin.VirtualDesktopManager",
+               "createDesktop", "us", i, name)
+config("kwinrc", "Windows", PerOutputVirtualDesktops="true")
+
+# Free Super+key and Ctrl+Fn for apps (Ghostty, herdr and Zed use them as Cmd on the Mac)
+taken = {MODS["Meta"] | ord(c) for c in "1234567890=-+QWTV"} | {MODS["Ctrl"] | (0x01000030 + n) for n in range(4)}
+# ... and the Rex keys herdr answers to: Super+D/P, Super+Alt+arrows
+taken |= {MODS["Meta"] | ord(c) for c in "DP"} | {MODS["Meta"] | MODS["Alt"] | (0x01000012 + n) for n in range(4)}
+moved = {"Overview": "Meta+Shift+W", "show-on-mouse-pos": "Meta+Shift+V"}
+for component in ("kwin", "plasmashell", "org.kde.kscreen.desktop"):
+    for name, (action_id, codes) in actions(component).items():
+        if name.startswith(("Krohnkite", "aerospace_")) or not taken.intersection(codes):
+            continue
+        keep = [c for c in codes if c not in taken]
+        set_codes(action_id, keep + ([key(moved[name])] if name in moved else []))
+
+# Lock like on the Mac: Super+L is Cmd+L (address bar) in most apps, see 21-mac-keys
+lock_id, lock_codes = actions("ksmserver")["Lock Session"]
+if key("Meta+Ctrl+Q") not in lock_codes:
+    set_codes(lock_id, lock_codes + [key("Meta+Ctrl+Q")])
+
+# Key repeat 10% faster than the fast end of both macOS sliders (225 ms, 33/s)
+config("kcminputrc", "Keyboard", KeyRepeat="repeat", RepeatDelay="205", RepeatRate="36")
+
+# CapsLock types Menu, so it can be a shortcut without toggling caps. A stock option on purpose:
+# KWin does not read ~/.config/xkb.
+config("kxkbrc", "Layout", Use="true", LayoutList="us,ru", ResetOldOptions="true", Options="caps:menu")
+# Alt+Space switches the layout (KRunner keeps its other keys); Cmd+Space, not Cmd alone, opens the launcher
+krunner_id, krunner_codes = actions("org.kde.krunner.desktop")["_launch"]
+set_codes(krunner_id, [c for c in krunner_codes if c != key("Alt+ ")])
+switch_id, _ = actions("KDE Keyboard Layout Switcher")["Switch to Next Keyboard Layout"]
+set_codes(switch_id, [key("Alt+ "), key("Meta+Alt+K")])
+launcher_id, _ = actions("plasmashell")["activate application launcher"]
+set_codes(launcher_id, [key("Meta+ ")])
+
+# Super+Shift+4: screenshot of an area to the clipboard. Shift+4 types "$", or ";" in the Russian layout.
+subprocess.run(["kbuildsycoca6"], capture_output=True)
+shot_id = ["dotfiles.screenshot.desktop", "_launch", "Screenshot area to clipboard", "Screenshot area to clipboard"]
+busctl("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel", "doRegister", "as", 4, *shot_id)
+set_codes(shot_id, [key("Meta+$"), key("Meta+;"), key("Meta+Shift+4")], new=True)
+
+# herdr's prefix is Ctrl+Space, Wispr Flow's own push-to-talk key: move that to CapsLock (Menu)
+wispr = "ai.wispr.Flow"
+if any(c[0] == wispr for c in busctl("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel", "allMainComponents")[0]):
+    for name, (action_id, codes) in actions(wispr).items():
+        if name == "ptt:162+32":
+            set_codes(action_id, [key("Menu")])
+        elif name == "ptt:20":  # leftover of the CapsLock default Wispr dropped; it no longer listens to it
+            set_codes(action_id, [])
+
+# Panel like the macOS menu bar: on top, thin, no app icons. A spacer takes their place, so the
+# tray and clock stay on the right. The pager's miniatures give way to numbers with app icons.
+PANEL = """
+panels().forEach(panel => {
+    const swap = (types, by) => {
+        const old = panel.widgets().filter(w => types.indexOf(w.type) >= 0);
+        if (!old.length) return false;
+        const at = old[0].index;
+        old.forEach(w => w.remove());
+        panel.addWidget(by).index = at;
+        return true;
+    };
+    swap(["org.kde.plasma.pager"], "dotfiles.workspaces");
+    if (swap(["org.kde.plasma.icontasks", "org.kde.plasma.taskmanager"], "org.kde.plasma.panelspacer")) {
+        panel.location = "top";
+        panel.height = 28;
+    }
+});
+"""
+busctl("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", "s", PANEL)
+time.sleep(1)  # Krohnkite, reloaded below, does not notice later changes of the panel's area
+
+# Tiling: equal columns like AeroSpace's `tiles`, no gaps or title bars; Settings, Dolphin etc. float
+# and moving a window stops at the workspace edge instead of going to the next monitor or desktop
+config("kwinrc", "Script-krohnkite", columnsLayoutOrder="1", tileLayoutOrder="7", newWindowPosition="1",
+       focusMoveScreensNormal="false", focusMoveVDesktopsNormal="false", focusMoveVDesktopsMeta="false",
+       monocleMaximize="false", noTileBorder="true",
+       ignoreTitle="Picture-in-picture",  # else it resets the "keep above" that aerospace-port sets
+       ignoreClass="systemsettings,org.kde.dolphin,org.kde.plasma-systemmonitor,codex,wispr-flow,org.cachyos.hello,krunner,org.kde.spectacle")
+# No hot corners: Overview's top-left one is the only one KDE turns on by default (9 = none)
+config("kwinrc", "Effect-overview", BorderActivate="9")
+# slide, fadedesktop: the animations for switching desktops
+config("kwinrc", "Plugins", **{"krohnkiteEnabled": "true", "aerospace-portEnabled": "true",
+                               "slideEnabled": "false", "fadedesktopEnabled": "false"})
+busctl("org.kde.KWin", "/KWin", "org.kde.KWin", "reconfigure")
+for script in ("aerospace-port", "krohnkite"):
+    busctl("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", "s", script)
+busctl("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "start")
+
+for _ in range(50):
+    kwin = actions("kwin")
+    if "KrohnkiteMonocleLayout" in kwin and "aerospace_toggle_layout" in kwin:
+        break
+    time.sleep(0.2)
+else:
+    sys.exit("KWin did not load the tiling scripts")
+
+binds = {
+    "aerospace_focus_left": "Meta+Ctrl+H",
+    "aerospace_focus_down": "Meta+Ctrl+J",
+    "aerospace_focus_up": "Meta+Ctrl+K",
+    "aerospace_focus_right": "Meta+Ctrl+L",
+    "KrohnkiteShiftLeft": "Meta+Ctrl+Shift+H",
+    "KrohnkiteShiftDown": "Meta+Ctrl+Shift+J",
+    "KrohnkiteShiftUp": "Meta+Ctrl+Shift+K",
+    "KrohnkiteShiftRight": "Meta+Ctrl+Shift+L",
+    # KWin has no modal bindings: Alt stands in for AeroSpace's resize mode
+    "KrohnkiteShrinkWidth": "Meta+Ctrl+Alt+H",
+    "KrohnkiteGrowHeight": "Meta+Ctrl+Alt+J",
+    "KrohnkiteShrinkHeight": "Meta+Ctrl+Alt+K",
+    "KrohnkitegrowWidth": "Meta+Ctrl+Alt+L",
+    "aerospace_toggle_layout": "Meta+Ctrl+T",
+    "Window Fullscreen": "Meta+Ctrl+F",
+}
+missing = [name for name in binds if name not in kwin]
+if missing:
+    sys.exit(f"unknown KWin actions: {missing}\navailable: {sorted(a for a in kwin if a.startswith('Krohnkite'))}")
+for name, (action_id, codes) in kwin.items():
+    if name.startswith("Krohnkite") and name not in binds and codes:
+        set_codes(action_id, [])
+for name, seq in binds.items():
+    set_codes(kwin[name][0], [key(seq)])
+# Shift+digit types other symbols in the Russian layout
+for n, symbol in {2: '"', 4: ";", 6: ":", 7: "?"}.items():
+    move_id, move_codes = kwin[f"aerospace_move_{n}"]
+    if key("Meta+Ctrl+" + symbol) not in move_codes:
+        set_codes(move_id, move_codes + [key("Meta+Ctrl+" + symbol)])
+close_id, close_codes = kwin["Window Close"]
+if key("Meta+Ctrl+W") not in close_codes:
+    set_codes(close_id, close_codes + [key("Meta+Ctrl+W")])
+{{ end -}}

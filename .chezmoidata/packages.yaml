@@ -2,9 +2,9 @@
 # These are read by .chezmoiscripts/ bootstrap scripts
 
 cargo_tools:
-  - avm
+  # Anchor's version manager; the crates.io `avm` is an unrelated tool
+  - --git https://github.com/solana-foundation/anchor avm
   - cargo-expand
-  - cargo-info
   - cargo-llvm-cov
   - cargo-nextest
   - cargo-sweep
@@ -16,16 +16,16 @@ cargo_tools:
   - sea-orm-cli
 
 go_tools:
-  - dlv
-  - gofumpt
-  - gomodifytags
-  - gopls
-  - gotests
-  - impl
-  - protobuf-language-server
-  - sqlc
-  - staticcheck
-  - templ
+  - github.com/go-delve/delve/cmd/dlv@latest
+  - mvdan.cc/gofumpt@latest
+  - github.com/fatih/gomodifytags@latest
+  - golang.org/x/tools/gopls@latest
+  - github.com/cweill/gotests/gotests@latest
+  - github.com/josharian/impl@latest
+  - github.com/lasorda/protobuf-language-server@latest
+  - github.com/sqlc-dev/sqlc/cmd/sqlc@latest
+  - honnef.co/go/tools/cmd/staticcheck@latest
+  - github.com/a-h/templ/cmd/templ@latest
 
 npm_globals:
   - bash-language-server
