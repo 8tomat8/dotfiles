@@ -1,11 +1,15 @@
 [user]
 	email = {{ .email }}
 	name = 8tomat8
-	signingkey = D2E8A1A51704F16B3183238911521F373C4118B0
+	signingkey = {{ if eq .chezmoi.os "linux" }}{{ .chezmoi.homeDir }}/.ssh/git_signing_sk.pub{{ else }}D2E8A1A51704F16B3183238911521F373C4118B0{{ end }}
 [commit]
 	gpgsign = true
 [gpg]
 	program = gpg
+{{- if eq .chezmoi.os "linux" }}
+	# YubiKey FIDO2 key: a touch per commit, no PIN. Made by hand on each machine.
+	format = ssh
+{{- end }}
 [push]
 	autoSetupRemote = true
 [core]
