@@ -5,7 +5,8 @@
 SHELL = "/usr/bin/zsh"
 
 [terminal]
-shell = { program = "/usr/bin/zsh", args = ["-c", "exec ~/.local/bin/herdr"] }
+# terminal-links: its xdg-open also focuses Chrome when herdr opens a Ctrl+clicked link
+shell = { program = "/usr/bin/zsh", args = ["-c", "PATH=~/.local/libexec/terminal-links:$PATH exec ~/.local/bin/herdr"] }
 
 [window]
 opacity = 0.9
@@ -28,6 +29,16 @@ blinking = "Always"
 [mouse]
 hide_when_typing = true
 bindings = [{ mouse = "Middle", action = "PasteSelection" }]
+
+# Alacritty's default link hint (Shift+click inside herdr), opened with the same xdg-open
+[[hints.enabled]]
+command = { program = "/bin/sh", args = ["-c", "CLICKED=1 exec ~/.local/libexec/terminal-links/xdg-open \"$0\""] }
+regex = '(ipfs:|ipns:|magnet:|mailto:|gemini://|gopher://|https://|http://|news:|file:|git://|ssh:|ftp://)[^\u0000-\u001F\u007F-\u009F<>"\s{-}\^⟨⟩`\\]+'
+hyperlinks = true
+post_processing = true
+persist = false
+mouse.enabled = true
+binding = { key = "O", mods = "Control|Shift" }
 
 # Monokai Charcoal
 [colors.primary]

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Opens a link clicked in the terminal and focuses Chrome, which on Wayland does not ask for focus
+# itself. alacritty.toml puts it in PATH for herdr's client. Panes can inherit that PATH, so only
+# herdr itself (or CLICKED, from Alacritty) counts as a click: links opened by agents take no focus.
+[ -n "$CLICKED" ] || [ "$(ps -o comm= -p "$PPID")" = herdr ] || exec /usr/bin/xdg-open "$@"
+/usr/bin/xdg-open "$@" || exit
+case $1 in
+  http://* | https://*)
+    exec busctl --user call org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component \
+      invokeShortcut s aerospace_focus_chrome ;;
+esac

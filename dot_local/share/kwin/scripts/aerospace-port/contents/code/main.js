@@ -105,6 +105,15 @@ for (let n = 1; n <= SKETCH; n++) {
   registerShortcut("aerospace_move_" + n, "AeroSpace: move window to workspace " + name, "Meta+Ctrl+" + SHIFTED[n - 1], () => moveActive(n));
 }
 
+// Called over D-Bus by ~/.local/libexec/terminal-links/xdg-open. The tab opens in the window used last.
+let chromeWanted = false; // Chrome was not running: focus its first window
+registerShortcut("aerospace_focus_chrome", "AeroSpace: focus Chrome", "", () => {
+  const win = workspace.stackingOrder.filter(
+    w => w.normalWindow && w.resourceClass === "google-chrome" && w.caption !== "Picture-in-picture").pop();
+  if (win) workspace.activeWindow = win;
+  else chromeWanted = true;
+});
+
 const ROUTES = [
   [/^(firefox|org\.mozilla\.firefox|google-chrome)$/i, 1],
   [/^(com\.mitchellh\.ghostty|alacritty|org\.kde\.konsole)$/i, 2],
@@ -135,6 +144,10 @@ workspace.windowAdded.connect(win => {
   tileMaximized([win]);
   const route = ROUTES.find(r => r[0].test(win.resourceClass));
   if (route) place(win, route[1]);
+  if (chromeWanted && win.resourceClass === "google-chrome") {
+    chromeWanted = false;
+    workspace.activeWindow = win;
+  }
 });
 
 function pinSketch() {
