@@ -100,6 +100,10 @@ agent_panel_sort = "spaces"
 prompt_new_tab_name = false
 {{- end }}
 pane_gaps = false
+{{- if $rex }}
+# One line per step, for smooth touchpad scrolling; Ghostty's mouse-scroll-multiplier sets the speed
+mouse_scroll_lines = 1
+{{- end }}
 
 # Herdr playback off: ~/.omp/agent/extensions/herdr-omp-coordinator.ts plays sounds and reports
 # $coordinator_state_icon for the coordinator pane only, so worker panes stay silent.

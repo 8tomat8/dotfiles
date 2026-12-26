@@ -8,6 +8,9 @@ command = shell:PATH=~/.local/libexec/terminal-links:$PATH exec ~/.local/bin/her
 link-url = false
 # No "Copied to clipboard" popups
 app-notifications = false
+# Ghostty on GTK scrolls 10x the touchpad's distance. This makes it 2.5x, like Chrome; the wheel
+# keeps its 3 lines. Goes with mouse_scroll_lines = 1 in herdr, which multiplies it again.
+mouse-scroll-multiplier = precision:0.25,discrete:3
 # A session started before `chsh` still exports the old login shell.
 env = SHELL=/usr/bin/zsh
 {{ else -}}
