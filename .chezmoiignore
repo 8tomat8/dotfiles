@@ -92,7 +92,6 @@
 
 # Headless machines — skip desktop-only configs
 {{ if .headless }}
-.config/alacritty/
 .config/ghostty/
 .config/zed/
 .ideavimrc
@@ -106,9 +105,7 @@ Library/
 
 # Linux-only (systemd user units, KWin scripts)
 {{ if ne .chezmoi.os "linux" }}
-.config/alacritty/
 .config/chrome-flags.conf
-.config/fontconfig/
 .config/inputactions/
 .config/systemd/
 .local/libexec/

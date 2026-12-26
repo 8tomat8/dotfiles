@@ -39,7 +39,7 @@ The following files are ignored and must be set up manually:
   - lspmux runs as a systemd user service.
   - The panel shows workspace numbers with app icons (`~/.local/share/plasma/plasmoids/dotfiles.workspaces`). Super+Space opens the launcher, Alt+Space switches between English and Russian.
   - Super acts as Cmd: keyd turns Super+C/V/... into Ctrl+... except in terminals and Zed (`.chezmoiscripts/run_onchange_after_21-mac-keys.sh.tmpl`, applied with sudo).
-  - Alacritty and Ghostty open into herdr, which answers to the default shortcuts of Rex for Mac (`cmd` = Super) until Rex has a Linux app.
+  - Ghostty opens into herdr, which answers to the default shortcuts of Rex for Mac (`cmd` = Super) until Rex has a Linux app.
 
 ## Manual steps after bootstrap
 
@@ -59,7 +59,7 @@ The following files are ignored and must be set up manually:
     ripgrep pgcli pnpm television thefuck tuicr websocat yubikey-manager go-yq zsh zsh-autosuggestions zsh-syntax-highlighting \
     android-tools ghostty vlc zed paru ttf-jetbrains-mono-nerd noto-fonts-emoji nodejs npm go uv openbsd-netcat \
     wl-clipboard tree-sitter-cli sound-theme-freedesktop keyd python-dbus python-gobject
-  paru -S 1password-cli watchman-bin android-studio tidal-hifi-bin kwin-scripts-krohnkite
+  paru -S 1password-cli watchman-bin android-studio tidal-hifi-bin kwin-scripts-krohnkite inputactions-kwin inputactions-kwin-alpm-hook
   ```
 - **Tools**: cargo, go, and npm tools are installed via bootstrap scripts.
 

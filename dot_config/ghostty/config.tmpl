@@ -1,11 +1,17 @@
-# Ported from ~/.config/alacritty/alacritty.toml (equivalences from ~/.config/kitty/kitty.conf).
 # Ghostty is only a renderer here: herdr owns panes/tabs/sessions, so Ghostty's own
 # tabs, splits, quick terminal and shortcuts are off.
 
-command = {{ .chezmoi.homeDir }}/.local/bin/herdr
 {{ if eq .chezmoi.os "linux" -}}
+# terminal-links: its xdg-open completes links broken over two lines and focuses Chrome
+command = shell:PATH=~/.local/libexec/terminal-links:$PATH exec ~/.local/bin/herdr
+# So herdr is the only one to open links
+link-url = false
+# No "Copied to clipboard" popups
+app-notifications = false
 # A session started before `chsh` still exports the old login shell.
 env = SHELL=/usr/bin/zsh
+{{ else -}}
+command = {{ .chezmoi.homeDir }}/.local/bin/herdr
 {{ end -}}
 shell-integration = none
 confirm-close-surface = false
@@ -60,9 +66,10 @@ cursor-style-blink = true
 
 # Mouse: hide while typing; cmd+click opens URLs (link-url default).
 mouse-hide-while-typing = true
-# Alacritty on macOS has no selection clipboard, so middle-click PasteSelection
-# pastes the system clipboard (and selecting copies nothing: copy-on-select default none).
+{{ if eq .chezmoi.os "darwin" -}}
+# macOS has no selection clipboard (and selecting copies nothing: copy-on-select default none).
 middle-click-action = clipboard-paste
+{{ end -}}
 link-previews = false
 # Alacritty pastes without confirmation.
 clipboard-paste-protection = false
@@ -99,6 +106,7 @@ keybind = performable:super+v=paste_from_clipboard
 # By key position, so they also work in the Russian layout
 keybind = super+key_c=copy_to_clipboard:plain
 keybind = performable:super+key_v=paste_from_clipboard
+keybind = super+key_q=quit
 {{ end -}}
 keybind = super+q=quit
 {{ if eq .chezmoi.os "darwin" -}}
@@ -126,3 +134,19 @@ keybind = super+7=text:\x1b[55;9u
 keybind = super+8=text:\x1b[56;9u
 keybind = super+9=text:\x1b[57;9u
 keybind = super+0=text:\x1b[48;9u
+{{- if eq .chezmoi.os "linux" }}
+# Super (Cmd on the Mac) as CSI-u, for the Rex keys in ~/.config/herdr/config.toml. By key
+# position: herdr would otherwise get the Russian letter.
+{{- range $key, $code := dict "key_t" 116 "key_n" 110 "key_k" 107 "key_p" 112 "key_d" 100 "key_w" 119 "slash" 47 "comma" 44 "bracket_left" 91 "bracket_right" 93 }}
+keybind = super+{{ $key }}=text:\x1b[{{ $code }};9u
+{{- end }}
+{{- range $key, $code := dict "key_d" 100 "key_p" 112 "key_c" 99 "enter" 13 "bracket_left" 91 "bracket_right" 93 }}
+keybind = super+shift+{{ $key }}=text:\x1b[{{ $code }};10u
+{{- end }}
+keybind = super+alt+key_w=text:\x1b[119;11u
+{{- range $key, $code := dict "up" "A" "down" "B" "right" "C" "left" "D" }}
+keybind = super+alt+arrow_{{ $key }}=text:\x1b[1;11{{ $code }}
+{{- end }}
+keybind = ctrl+shift+arrow_up=text:\x1b[1;6A
+keybind = ctrl+shift+arrow_down=text:\x1b[1;6B
+{{- end }}

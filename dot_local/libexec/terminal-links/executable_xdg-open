@@ -1,11 +1,83 @@
-#!/bin/sh
-# Opens a link clicked in the terminal and focuses Chrome, which on Wayland does not ask for focus
-# itself. alacritty.toml puts it in PATH for herdr's client. Panes can inherit that PATH, so only
-# herdr itself (or CLICKED, from Alacritty) counts as a click: links opened by agents take no focus.
-[ -n "$CLICKED" ] || [ "$(ps -o comm= -p "$PPID")" = herdr ] || exec /usr/bin/xdg-open "$@"
-/usr/bin/xdg-open "$@" || exit
-case $1 in
-  http://* | https://*)
-    exec busctl --user call org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component \
-      invokeShortcut s aerospace_focus_chrome ;;
-esac
+#!/usr/bin/python3
+"""Opens a link clicked in the terminal and focuses Chrome, which on Wayland does not ask for focus.
+
+Ghostty's config puts it in PATH for herdr's client. Panes can inherit that PATH, so only herdr
+itself counts as a click: links opened by agents take no focus.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+OPEN = "/usr/bin/xdg-open"
+LINK = re.compile(r"[\w!#$%&'()*+,\-./:;=?@\[\]~]+")
+BORDER = " │┃"
+
+
+def complete(url, rows):
+    """The whole link when an app broke it over several rows, which gives a click only the first part.
+
+    >>> complete("https://a.io/one/tw", ["│ https://a.io/one/tw │", "│ o/three. Bye        │"])
+    'https://a.io/one/two/three'
+    >>> complete("https://a.io/one", ["see https://a.io/one", "then read on"])
+    'https://a.io/one'
+    """
+    ends = [len(row.rstrip(BORDER)) for row in rows]
+    margin = max(ends, default=0)
+    joined = url
+    for first, row in enumerate(rows):
+        at = row.find(url)
+        if at < 0:
+            continue
+        part = LINK.match(row, at)
+        if part.group()[len(url):].strip(".,;:!?)'"):
+            continue  # another, longer link
+        whole, i = part.group(), first
+        while part.end() == ends[i] and i + 1 < len(rows):
+            below = rows[i + 1]
+            part = LINK.match(below, len(below) - len(below.lstrip(BORDER)))
+            if not part or "://" in part.group():
+                break
+            # The next row may just be the next word of the text
+            alone = part.end() == ends[i + 1] and margin - ends[i] <= 2
+            if not (alone or re.search(r"[/=&?%#_]", part.group())):
+                break
+            whole, i = whole + part.group(), i + 1
+        if i == first:
+            return url  # it is also on screen in one piece
+        joined = whole.rstrip(".,;:!?'")
+        if joined.count(")") > joined.count("("):
+            joined = joined.rstrip(")")
+    return joined
+
+
+def herdr(*args):
+    cmd = [os.path.expanduser("~/.local/bin/herdr"), *args]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=1, check=True).stdout
+
+
+def visible_panes():
+    tab = next(w["active_tab_id"] for w in json.loads(herdr("workspace", "list"))["result"]["workspaces"] if w["focused"])
+    panes = [p for p in json.loads(herdr("pane", "list"))["result"]["panes"] if p["tab_id"] == tab]
+    return [herdr("pane", "read", p["pane_id"], "--source", "visible").splitlines()
+            for p in sorted(panes, key=lambda p: not p["focused"])]
+
+
+def main(args):
+    with open(f"/proc/{os.getppid()}/comm") as comm:
+        clicked = comm.read().strip() == "herdr"
+    if not clicked or not args or not re.match("https?://", args[0]):
+        os.execv(OPEN, [OPEN, *args])
+    url = args[0]
+    try:
+        url = next((u for u in (complete(url, rows) for rows in visible_panes()) if u != url), url)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration):
+        pass  # no herdr to ask: open the link as it came
+    if subprocess.run([OPEN, url]).returncode == 0:
+        os.execlp("busctl", "busctl", "--user", "call", "org.kde.kglobalaccel", "/component/kwin",
+                  "org.kde.kglobalaccel.Component", "invokeShortcut", "s", "aerospace_focus_chrome")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
