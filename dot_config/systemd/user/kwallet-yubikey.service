@@ -1,0 +1,12 @@
+[Unit]
+Description=Open KDE Wallet with a YubiKey touch
+# Made by: ~/.local/libexec/kwallet-yubikey enroll
+ConditionPathExists=%h/.local/share/kwallet-yubikey.json
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.kde.secretservicecompat
+ExecStart=%h/.local/libexec/kwallet-yubikey unlock
+Slice=background.slice

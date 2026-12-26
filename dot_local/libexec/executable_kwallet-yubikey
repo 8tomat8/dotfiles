@@ -1,0 +1,120 @@
+#!/usr/bin/python3
+"""Opens KDE Wallet with a YubiKey touch, for logins that type no password (pam_u2f).
+
+  kwallet-yubikey enroll   once per PC and after changing the wallet password
+  kwallet-yubikey unlock   run by kwallet-yubikey.service at login
+
+The wallet key is stored XORed with a secret the YubiKey gives out only when touched (FIDO2
+hmac-secret). Without the touch, KDE asks for the wallet password as usual.
+"""
+import getpass
+import hashlib
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+from base64 import b64decode, b64encode
+from pathlib import Path
+
+DATA = Path.home() / ".local/share"
+STORE = DATA / "kwallet-yubikey.json"
+SALT = DATA / "kwalletd/kdewallet.salt"
+RELYING_PARTY = "kwallet-yubikey"
+UNIT = "kwallet-yubikey.service"
+TOUCH_SECONDS = 25
+
+
+def random_b64():
+    return b64encode(secrets.token_bytes(32)).decode()
+
+
+def yubikey():
+    keys = subprocess.run(["fido2-token", "-L"], capture_output=True, text=True, check=True).stdout
+    if not keys:
+        sys.exit("No YubiKey plugged in")
+    return keys.split(": ")[0]
+
+
+def fido2(tool, *lines, **options):
+    asked = "\n".join(lines) + "\n"
+    done = subprocess.run([*tool, yubikey()], input=asked, stdout=subprocess.PIPE, text=True, check=True, **options)
+    return done.stdout.splitlines()
+
+
+def pad(credential, salt):
+    """56 bytes, the size of a wallet key. Each enrollment has a new salt, so a pad is never reused."""
+    answer = fido2(["fido2-assert", "-G", "-h"], random_b64(), RELYING_PARTY, credential, salt, timeout=TOUCH_SECONDS)
+    return hashlib.sha512(b64decode(answer[-1])).digest()[:56]
+
+
+def xor(a, b):
+    return bytes(x ^ y for x, y in zip(a, b, strict=True))
+
+
+def enroll():
+    password = getpass.getpass("KDE Wallet password: ")
+    # Same derivation as kwalletbackend.cc
+    key = hashlib.pbkdf2_hmac("sha512", password.encode(), SALT.read_bytes(), 50000, 56)
+    print("Next: the YubiKey's FIDO2 PIN, then touch it when it blinks.")
+    credential = fido2(["fido2-cred", "-M", "-h"], random_b64(), RELYING_PARTY, getpass.getuser(), random_b64())[4]
+    salt = random_b64()
+    print("Touch it again.")
+    sealed = xor(key, pad(credential, salt))
+
+    draft = STORE.with_suffix(".new")
+    draft.unlink(missing_ok=True)
+    with open(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        json.dump({"credential": credential, "salt": salt, "sealed": b64encode(sealed).decode()}, file)
+    draft.replace(STORE)
+
+    print("Testing it for real: touch it once more.")
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+    started = subprocess.run(["systemctl", "--user", "restart", UNIT]).returncode == 0
+    if not started:
+        sys.exit(f"Not unlocked. See: journalctl --user -u {UNIT}")
+    locked = subprocess.run(
+        ["busctl", "--user", "get-property", "org.freedesktop.secrets",
+         "/org/freedesktop/secrets/collection/kdewallet", "org.freedesktop.Secret.Collection", "Locked"],
+        capture_output=True, text=True, check=True).stdout.strip()
+    if locked != "b false":
+        STORE.unlink()
+        sys.exit("The wallet did not open, so the password was probably wrong. Nothing was saved; run enroll again.")
+    print("Done: from the next login, a touch opens the wallet.")
+
+
+def unlock():
+    store = json.loads(STORE.read_text())
+    subprocess.Popen(["notify-send", "-e", "-a", "KDE Wallet", "-i", "kwalletmanager", "-t", str(TOUCH_SECONDS * 1000),
+                      "Touch your YubiKey", "It opens your wallet"])
+    try:
+        key = xor(b64decode(store["sealed"]), pad(store["credential"], store["salt"]))
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+        sys.exit(f"No touch, KDE will ask for the password: {error}")
+
+    # What pam_kwallet does: the key through a pipe, then a client on a socket that sends the
+    # session's environment. This process already has that environment, so the client sends nothing.
+    read_end, write_end = os.pipe()
+    os.write(write_end, key)
+    os.close(write_end)
+    path = f"{os.environ['XDG_RUNTIME_DIR']}/kwallet-yubikey.sock"
+    Path(path).unlink(missing_ok=True)
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    server.listen(1)
+    with socket.socket(socket.AF_UNIX) as client:
+        client.connect(path)
+    os.unlink(path)
+    os.set_inheritable(read_end, True)
+    server.set_inheritable(True)
+    os.environ["PAM_KWALLET5_LOGIN"] = path
+    # Replaces a ksecretd that something started before the touch
+    os.execv("/usr/bin/ksecretd", ["ksecretd", "--pam-login", str(read_end), str(server.fileno())])
+
+
+if __name__ == "__main__":
+    commands = {"enroll": enroll, "unlock": unlock}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        sys.exit(__doc__)
+    commands[sys.argv[1]]()
