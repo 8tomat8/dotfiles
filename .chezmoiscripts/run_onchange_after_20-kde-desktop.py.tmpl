@@ -142,7 +142,8 @@ config("kwinrc", "Script-krohnkite", columnsLayoutOrder="1", tileLayoutOrder="7"
 # No hot corners: Overview's top-left one is the only one KDE turns on by default (9 = none)
 config("kwinrc", "Effect-overview", BorderActivate="9")
 # slide, fadedesktop: the animations for switching desktops
-config("kwinrc", "Plugins", **{"krohnkiteEnabled": "true", "aerospace-portEnabled": "true",
+# kwin_gestures: InputActions (AUR: inputactions-kwin), see ~/.config/inputactions/config.yaml
+config("kwinrc", "Plugins", **{"krohnkiteEnabled": "true", "aerospace-portEnabled": "true", "kwin_gesturesEnabled": "true",
                                "slideEnabled": "false", "fadedesktopEnabled": "false"})
 busctl("org.kde.KWin", "/KWin", "org.kde.KWin", "reconfigure")
 for script in ("aerospace-port", "krohnkite"):

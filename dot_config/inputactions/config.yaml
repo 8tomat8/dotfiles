@@ -1,0 +1,42 @@
+# Touchpad gestures (KWin plugin, AUR: inputactions-kwin; rebuild it after every KWin update).
+# KWin itself switches desktops on every 3-finger swipe and on 4 fingers left/right, with no setting
+# for it. A swipe matched here never reaches KWin, so a gesture without actions turns it off.
+device_rules:
+  - conditions: $touchpad
+    swipe:
+      angle_tolerance: 45 # no dead zones between the four directions
+
+touchpad:
+  gestures:
+    # Mouse buttons rather than Alt+arrows: terminals and text fields ignore them
+    - type: swipe
+      fingers: 3
+      direction: right
+      threshold: 100
+      actions:
+        - input:
+            - mouse: [back]
+
+    - type: swipe
+      fingers: 3
+      direction: left
+      threshold: 100
+      actions:
+        - input:
+            - mouse: [forward]
+
+    - type: swipe
+      fingers: 3
+      direction: up_down
+
+    # KWin's own Overview gesture, lost because 4 fingers are matched here too
+    - type: swipe
+      fingers: 4
+      direction: up
+      threshold: 100
+      actions:
+        - plasma_shortcut: kwin,Overview
+
+    - type: swipe
+      fingers: 4
+      direction: any

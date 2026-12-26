@@ -107,7 +107,9 @@ Library/
 # Linux-only (systemd user units, KWin scripts)
 {{ if ne .chezmoi.os "linux" }}
 .config/alacritty/
+.config/chrome-flags.conf
 .config/fontconfig/
+.config/inputactions/
 .config/systemd/
 .local/libexec/
 .local/share/applications/
