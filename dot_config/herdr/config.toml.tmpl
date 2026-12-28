@@ -15,7 +15,7 @@ split_vertical = ["prefix+v", "ctrl+f2"{{ if $rex }}, "cmd+d"{{ end }}]
 split_horizontal = ["prefix+minus", "shift+f2"{{ if $rex }}, "cmd+shift+d"{{ end }}]
 close_pane = ["prefix+x", "ctrl+q"{{ if $rex }}, "cmd+w"{{ end }}]
 zoom = ["prefix+z", "shift+esc"{{ if $rex }}, "cmd+shift+enter"{{ end }}]
-switch_tab = ["prefix+1..9", "cmd+1..9"]
+switch_tab = ["prefix+1..9", "cmd+1..9"{{ if not $rex }}, "alt+1..9"{{ end }}]
 {{- if $rex }}
 new_tab = ["prefix+c", "cmd+t"]
 close_tab = ["prefix+shift+x", "cmd+alt+w"]
@@ -49,7 +49,7 @@ description = "move workspace right"
 
 # switch_tab only indexes 1..9; cmd+0 jumps to the last tab.
 [[keys.command]]
-key = "cmd+0"
+key = {{ if $rex }}"cmd+0"{{ else }}["cmd+0", "alt+0"]{{ end }}
 type = "shell"
 command = '''"$HERDR_BIN_PATH" tab focus "$("$HERDR_BIN_PATH" tab list --workspace "$HERDR_ACTIVE_WORKSPACE_ID" | sed 's/.*"tab_id":"\([^"]*\)".*/\1/')"'''
 description = "last tab"
@@ -105,8 +105,8 @@ pane_gaps = false
 mouse_scroll_lines = 1
 {{- end }}
 
-# Herdr playback off: ~/.omp/agent/extensions/herdr-omp-coordinator.ts plays sounds and reports
-# $coordinator_state_icon for the coordinator pane only, so worker panes stay silent.
+# Herdr playback off: ~/.omp/agent/extensions/rex-omp-coordinator.ts (it serves Rex and herdr) plays sounds
+# and reports $coordinator_state_icon for the coordinator pane only, so worker panes stay silent.
 [ui.sound]
 enabled = false
 
@@ -116,7 +116,7 @@ rows = [
     { equals = "blocked", fg = "#f38ba8", dim = false },
     { equals = "error",   fg = "#f38ba8", dim = false, bold = true },
     { equals = "retry",   fg = "#f9e2af", dim = false },
-  ] }],
+  ] }, { token = "$questions" }],
   ["branch", "git_status", { token = "$dirty", fg = "#f38ba8" }],
   [
     { token = "$pr", rules = [{ contains = "✗", fg = "#f38ba8", bold = true }, { contains = "💬", fg = "#f38ba8", bold = true }, { contains = "✓", fg = "#a6e3a1" }, { contains = "merged", dim = true }] },
@@ -124,6 +124,10 @@ rows = [
     { token = "$test_result", rules = [{ contains = "✗", fg = "#f38ba8", bold = true }, { contains = "✓", fg = "#a6e3a1" }] },
   ],
 ]
+
+[session]
+# herdr would restart workers without their flags (--worker, --model, --thinking); `crew resume` keeps them.
+resume_agents_on_restore = false
 
 [advanced]
 # Ghostty-backed panes count bytes, not lines: ~1 KB/line at ~120 cols, so this

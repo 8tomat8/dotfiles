@@ -1,10 +1,10 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { homedir } from "node:os";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 
-type PrefixChoice = "model" | "compact" | "tuicr" | "board" | undefined;
+type PrefixChoice = "model" | "compact" | "tuicr" | undefined;
 
 const OPT_X_RAW = "≈";
-const crewBin = `${homedir()}/.omp/agent/skills/crewit/bin/crew`;
 
 class OptXPrefixPrompt {
 	private readonly done: (choice: PrefixChoice) => void;
@@ -14,7 +14,7 @@ class OptXPrefixPrompt {
 	}
 
 	render(): readonly string[] {
-		return ["Opt+X prefix: m model | c compact | t tuicr | h crew board | Esc cancel"];
+		return ["Opt+X prefix: m model | c compact | t tuicr | Esc cancel"];
 	}
 
 	handleInput(data: string): void {
@@ -33,11 +33,148 @@ class OptXPrefixPrompt {
 			case "t":
 				this.done("tuicr");
 				return;
-			case "h": // q (Topics window) / o (Agents overview) stay deferred: no case
-				this.done("board");
-				return;
 		}
 	}
+}
+
+// pi-tuicr 1.1.0's `/tuicr` flow (~/.omp/plugins/node_modules/@joelazar/pi-tuicr/index.ts), same names, with its
+// blocking `spawnSync` replaced by an async `spawn` (omp's own external-editor pattern): while tuicr owns the
+// terminal the event loop keeps running, so crew wakes are delivered and handled instead of waiting for tuicr to exit.
+// ponytail: copy of a third-party flow; re-diff pickTarget/format against pi-tuicr when it updates
+const COMMAND = "tuicr";
+const SHORTCUT = "ctrl+shift+r";
+
+interface Session {
+	path: string;
+	comment_count: number;
+}
+
+interface Comment {
+	id: string;
+	location?: string;
+	path?: string;
+	comment_type?: string;
+	content: string;
+}
+
+function capture(cmd: string, args: string[], cwd: string): string | null {
+	try {
+		return execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+	} catch {
+		return null;
+	}
+}
+
+function git(args: string[], cwd: string): string | null {
+	return capture("git", args, cwd);
+}
+
+function tuicrJson<T>(args: string[], cwd: string): T[] {
+	const out = capture(COMMAND, args, cwd);
+	if (out === null) return [];
+	const parsed: unknown = JSON.parse(out);
+	if (!Array.isArray(parsed)) throw new Error(`${COMMAND} ${args.join(" ")} did not print a JSON array`);
+	return parsed as T[];
+}
+
+function allComments(cwd: string): Comment[] {
+	return tuicrJson<Session>(["review", "list", "--all"], cwd)
+		.filter(s => s.comment_count > 0)
+		.flatMap(s => tuicrJson<Comment>(["review", "comments", "--session", s.path], cwd));
+}
+
+function baseBranch(cwd: string): string | null {
+	const head = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd);
+	const candidates = [...(head ? [head] : []), "origin/main", "origin/master", "main", "master"];
+	const current = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
+	for (const ref of candidates) {
+		if (ref === current) continue;
+		if (git(["rev-parse", "--verify", "--quiet", ref], cwd)) return ref;
+	}
+	return null;
+}
+
+async function pickTarget(ctx: ExtensionContext): Promise<string[] | null> {
+	const base = baseBranch(ctx.cwd);
+	const ask = async (prompt: string, hint: string, build: (answer: string) => string[]): Promise<string[] | null> => {
+		const answer = (await ctx.ui.input(prompt, hint))?.trim();
+		return answer ? build(answer) : null;
+	};
+	const choices: Array<{ label: string; resolve: () => Promise<string[] | null> }> = [
+		{ label: "Uncommitted changes", resolve: async () => ["-w"] },
+		...(base
+			? [
+					{ label: `Branch vs ${base} (+ uncommitted)`, resolve: async () => ["-r", `${base}..HEAD`, "-w"] },
+					{ label: `Branch vs ${base}`, resolve: async () => ["-r", `${base}..HEAD`] },
+				]
+			: []),
+		{ label: "Last commit", resolve: async () => ["-r", "HEAD~1..HEAD"] },
+		{ label: "Pick commits", resolve: async () => [] },
+		{ label: "Every tracked file", resolve: async () => ["-A"] },
+		{ label: "Custom revset...", resolve: () => ask("Revset:", "e.g. HEAD~3..HEAD", r => ["-r", r]) },
+		{ label: "Pull request...", resolve: () => ask("PR:", "number, owner/repo#N, or URL", t => ["pr", t]) },
+	];
+	const label = await ctx.ui.select("What should I open in tuicr?", choices.map(c => c.label));
+	const choice = choices.find(c => c.label === label);
+	return choice ? await choice.resolve() : null;
+}
+
+function format(comments: Comment[]): string {
+	const lines = comments.map((c, i) => {
+		const anchor = c.location ?? c.path;
+		const type = c.comment_type && c.comment_type !== "none" ? ` [${c.comment_type.toUpperCase()}]` : "";
+		const body = c.content.trim().replace(/\n+/g, " ");
+		return anchor ? `${i + 1}. \`${anchor}\`${type} - ${body}` : `${i + 1}.${type} - ${body}`;
+	});
+	return ["I reviewed your changes. Please address these comments:", "", ...lines].join("\n");
+}
+
+/** Hand the terminal to tuicr without blocking the event loop; omp takes it back when tuicr exits. */
+function runTuicr(ctx: ExtensionContext, args: string[]): Promise<number | null> {
+	return ctx.ui.custom<number | null>((ui, _theme, _keybindings, done) => {
+		let status: number | null = null;
+		void ui
+			.suspend(async () => {
+				process.stdout.write("\x1b[2J\x1b[H");
+				const child = spawn(COMMAND, args, { stdio: "inherit", env: process.env, cwd: ctx.cwd });
+				// once() rejects on "error" (tuicr not on PATH): null, as spawnSync's result.error was
+				status = await once(child, "exit").then(
+					([code]) => code as number | null,
+					() => null,
+				);
+			})
+			.finally(() => done(status));
+		return { render: () => [] };
+	});
+}
+
+async function review(ctx: ExtensionContext): Promise<void> {
+	if (ctx.mode !== "tui") {
+		ctx.ui.notify("tuicr needs an interactive terminal", "error");
+		return;
+	}
+	const args = await pickTarget(ctx);
+	if (!args) return;
+
+	// Snapshot existing comment ids, so only this session's feedback comes back.
+	const seen = new Set(allComments(ctx.cwd).map(c => c.id));
+	const status = await runTuicr(ctx, args);
+	if (status === null) {
+		ctx.ui.notify("Could not start tuicr - is it on your PATH?", "error");
+		return;
+	}
+	if (status !== 0) {
+		ctx.ui.notify(`tuicr exited with status ${status}`, "error");
+		return;
+	}
+
+	const fresh = allComments(ctx.cwd).filter(c => !seen.has(c.id));
+	if (fresh.length === 0) {
+		ctx.ui.notify("No new review comments", "info");
+		return;
+	}
+	ctx.ui.setEditorText(format(fresh));
+	ctx.ui.notify(`${fresh.length} review comment${fresh.length === 1 ? "" : "s"} ready - press enter to send`, "info");
 }
 
 function reportPrefixError(ctx: ExtensionContext, error: unknown): void {
@@ -87,45 +224,7 @@ async function runPrefix(pi: ExtensionAPI, ctx: ExtensionContext | ExtensionComm
 		await ctx.compact();
 	}
 
-	if (choice === "tuicr") {
-		// Extensions can't dispatch slash commands (`sendUserMessage("/tuicr")` reaches the
-		// model as text), so borrow the handler pi-tuicr registers for `/tuicr`. Dynamic
-		// import: the plugin lives in OMP's plugin dir under $HOME, not a static specifier.
-		// ponytail: relies on pi-tuicr's default export registering a command; breaks if it stops
-		const tuicr = await import(`${homedir()}/.omp/plugins/node_modules/@joelazar/pi-tuicr/index.ts`);
-		type Handler = (args: string, ctx: ExtensionContext) => Promise<void>;
-		const captured: { handler?: Handler } = {};
-		tuicr.default({
-			registerCommand: (_name: string, cmd: { handler: Handler }) => (captured.handler = cmd.handler),
-			registerShortcut() {},
-		});
-		if (!captured.handler) throw new Error("pi-tuicr registered no /tuicr command");
-		await captured.handler("", ctx);
-	}
-
-	if (choice === "board") {
-		// Loaded on use: without crewit's board files only this choice fails, not the whole extension.
-		const { findCrewRun, readBoardPane, BoardStateMalformed } = await import("./skills/crewit/board/shared.ts");
-		const run = findCrewRun(ctx.sessionManager.getSessionId());
-		if (!run) {
-			ctx.ui.notify("No crew run for this session (crew init first)", "warning");
-			return;
-		}
-		if (run.crewEnv.COORD_PANE !== process.env.HERDR_PANE_ID) {
-			ctx.ui.notify("This pane is not the run's coordinator pane", "warning");
-			return;
-		}
-		let sub: "open" | "hide";
-		try {
-			sub = readBoardPane(run.dir) ? "hide" : "open";
-		} catch (e) {
-			if (e instanceof BoardStateMalformed) throw new Error(`crew board state malformed: ${e.message}`);
-			throw e;
-		}
-		// pi.exec resolves on non-zero exit; without this check runPrefixOnce's catch never sees an ordinary H failure
-		const r = await pi.exec(crewBin, ["board", run.crewEnv.RUN, sub]);
-		if (r.code !== 0 || r.killed) throw new Error(`crew board ${sub}: exit ${r.code}${r.killed ? " (killed)" : ""}: ${(r.stderr || r.stdout).trim()}`);
-	}
+	if (choice === "tuicr") await review(ctx);
 }
 
 export default function opencodePrefixShortcuts(pi: ExtensionAPI): void {
@@ -167,5 +266,17 @@ export default function opencodePrefixShortcuts(pi: ExtensionAPI): void {
 	pi.registerShortcut("ctrl+alt+x", {
 		description: "Open opencode-style Ctrl+Opt+X prefix shortcuts",
 		handler: runPrefixOnce,
+	});
+
+	// Same command and chord as pi-tuicr: this file loads after installed plugins (settings `extensions`), and the
+	// last-loaded extension's command and shortcut win, so `/tuicr` and ctrl+shift+r run the non-blocking flow too.
+	pi.registerCommand(COMMAND, {
+		description: "Review a diff in tuicr, then load comments",
+		handler: async (_args, ctx) => review(ctx),
+	});
+
+	pi.registerShortcut(SHORTCUT, {
+		description: "Review a diff in tuicr",
+		handler: review,
 	});
 }

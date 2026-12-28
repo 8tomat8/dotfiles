@@ -14,7 +14,8 @@ mouse-scroll-multiplier = precision:0.25,discrete:3
 # A session started before `chsh` still exports the old login shell.
 env = SHELL=/usr/bin/zsh
 {{ else -}}
-command = {{ .chezmoi.homeDir }}/.local/bin/herdr
+# An app opened from Finder has no Homebrew or bun on PATH, and herdr plugins run commands from both.
+command = shell:/usr/bin/env PATH="$HOME/.bun/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH" /opt/homebrew/bin/herdr
 {{ end -}}
 shell-integration = none
 confirm-close-surface = false
@@ -124,6 +125,10 @@ keybind = super+-=decrease_font_size:1
 keybind = shift+enter=text:\x1b\r
 # Ctrl+Tab -> CSI-u (omp app.plan.toggle).
 keybind = ctrl+tab=text:\x1b[9;5u
+{{ if eq .chezmoi.os "darwin" -}}
+# Cmd+Z -> CSI-u Ctrl+- (omp editor.undo), as in Rex.
+keybind = super+z=text:\x1b[45;5u
+{{ end -}}
 # F2 -> legacy SS3 Q (herdr new_workspace).
 keybind = f2=text:\x1bOQ
 # Cmd+1..9,0 -> CSI-u with Super (herdr switch_tab / last tab).

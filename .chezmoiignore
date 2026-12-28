@@ -50,6 +50,7 @@
 .omp/agent/predict/
 .omp/agent/baselines/
 .omp/agent/extensions/herdr-omp-agent-state.ts
+.omp/agent/archive/
 .omp/agent/last-changelog-version
 .omp/agent/crewit/
 .omp/crewit/
@@ -57,7 +58,10 @@
 .omp/*.db-*
 .omp/*.lock
 .omp/autoresearch/
+.omp/backup/
 .omp/cache/
+.omp/dev/
+.omp/herdr/
 .omp/logs/
 .omp/natives/
 .omp/puppeteer/
@@ -66,14 +70,28 @@
 .omp/webcache/
 .omp/install-id
 .omp/remote-host
+.omp/rex/
 .omp/gpu_cache.json
 .omp/plugins/cache/
 .omp/plugins/node_modules/
 .omp/plugins/bun.lock
 
 # Work-internal (public repo): keep local only
+.omp/agent/agents/review-scout.md
+.omp/agent/commands/cook.md
+.omp/agent/commands/prs-wait.md
+.omp/agent/commands/review-wait.md
+.omp/agent/skills/chef/
+.omp/agent/skills/code-review/history/
+.omp/agent/skills/code-review/patterns/
+.omp/agent/skills/code-review/patterns.json
+.omp/agent/skills/code-review/prep.py
 .omp/agent/skills/code-review/rules.md
+.omp/agent/skills/code-review/test_prep.py
 .omp/agent/skills/live-testing-a-branch/
+.omp/agent/skills/mobile-device/
+.omp/agent/skills/prs-wait/
+.omp/agent/skills/review-wait/
 .omp/agent/rules/*
 !.omp/agent/rules/dispatch-requires-vocabulary-check.md
 
@@ -97,9 +115,10 @@
 .ideavimrc
 {{ end }}
 
-# macOS-only (LaunchAgents, Application Support)
+# macOS-only (LaunchAgents, Application Support, Rex)
 {{ if ne .chezmoi.os "darwin" }}
 Library/
+.config/rex/
 .aerospace.toml
 .local/bin/aerospace-*
 {{ end }}

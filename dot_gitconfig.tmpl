@@ -1,13 +1,15 @@
+{{- /* A machine set up before signing_key was asked for keeps its key. */ -}}
+{{- $signing_key := index .signing_keys (get . "signing_key" | default (eq .chezmoi.os "linux" | ternary "linux" "mac-1")) }}
+{{- $is_ssh := eq (get $signing_key "format") "ssh" -}}
 [user]
 	email = {{ .email }}
 	name = 8tomat8
-	signingkey = {{ if eq .chezmoi.os "linux" }}{{ .chezmoi.homeDir }}/.ssh/git_signing_sk.pub{{ else }}D2E8A1A51704F16B3183238911521F373C4118B0{{ end }}
+	signingkey = {{ if $is_ssh }}{{ .chezmoi.homeDir }}/{{ end }}{{ $signing_key.signingkey }}
 [commit]
 	gpgsign = true
 [gpg]
 	program = gpg
-{{- if eq .chezmoi.os "linux" }}
-	# YubiKey FIDO2 key: a touch per commit, no PIN. Made by hand on each machine.
+{{- if $is_ssh }}
 	format = ssh
 {{- end }}
 [push]
@@ -16,3 +18,11 @@
 	excludesfile = {{ .chezmoi.homeDir }}/.config/git/ignore
 [worktree]
 	guessRemote = true
+{{- if lookPath "diffnav" }}
+[pager]
+	diff = diffnav
+[delta]
+	dark = true
+{{- end }}
+[init]
+	defaultBranch = main

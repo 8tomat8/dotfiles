@@ -1,6 +1,6 @@
 ---
 name: show-me
-description: Use when the user invokes /show-me, says "show me", or calls a reply too long, dense, or jargon-heavy; also when explaining code shape, control flow, a diff, or a design before implementing it.
+description: Use when the user invokes /show-me (or /sm), says "show me", or calls a reply too long, dense, or jargon-heavy; also when explaining code shape, control flow, a diff, or a design before implementing it.
 ---
 
 # Show me

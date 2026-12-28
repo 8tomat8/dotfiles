@@ -1,29 +1,27 @@
-// Companion to herdr-omp-agent-state.ts (managed, untouched). Coordinator/solo sessions play sounds
-// via afplay (pw-play on Linux) and are the sole writer of every source omp:coordinator token ($coordinator_state_icon,
-// $coordinator_state_text, $dirty, $pr, $ci, $test_result); `--worker` sessions do nothing. In-process
+// Coordinator and solo sessions in a pane of the multiplexer play sounds via afplay (pw-play on Linux) and are the sole writer of every
+// source omp:coordinator token (coordinator_state_icon, pr, ci, test_result); `--worker` sessions do nothing. In-process
 // subagent instances only forward $test_result through Symbol.for("omp:coordinator").
 // Crew attention = tab labels ending " !" (crew label decision-needed), observed at agent_end.
-// The focused workspace row gets every token; unfocused rows only flagged ones ($dirty, ✗, 💬).
+// Not every multiplexer can say which workspace the user looks at, so only flagged values (✗, 💬) of pr, ci and test_result are reported.
 // The tokens are shared by every human-facing session in the workspace: publish on every state change.
 import type { AgentEndEvent, BashToolResultEvent, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { type ChildProcess, execFile, spawn } from "node:child_process";
-import net from "node:net";
-import { createInterface } from "node:readline";
 
 const IS_MAC = process.platform === "darwin";
-const HERDR_ENV = process.env.HERDR_ENV;
-const paneId = process.env.HERDR_PANE_ID;
-const workspaceId = process.env.HERDR_WORKSPACE_ID;
-const herdrBin = process.env.HERDR_BIN_PATH ?? "herdr";
-const socketPath = process.env.HERDR_SOCKET_PATH;
-const socketEndpoint = process.platform === "win32" && socketPath ? `\\\\.\\pipe\\${socketPath}` : socketPath;
+const inPane = !!(process.env.REX_BLOCK || process.env.HERDR_PANE_ID);
+let workspaceId: string | undefined; // read at session_start from `pane current`
+const crew = `${process.env.HOME}/.omp/agent/skills/crewit/bin/crew`;
+/** the verb line through crew's herdr_json, which picks this process's adapter and prints the JSON */
+function herdrCommand(args: string[]): [string, string[]] {
+	return ["bash", ["-c", 'source "$1"; shift; herdr_json "$@"', "herdr_json", crew, ...args]];
+}
 // OMP marks every shell it spawns with OMPCODE=1; a nested omp is not the pane's root agent.
 const nestedOmpSession = process.env.OMPCODE === "1";
 const source = "omp:coordinator";
 const token = "coordinator_state_icon";
 
-type AgentState = "done" | "working" | "blocked" | "retry" | "error";
-const STATE_ICON: Record<AgentState, string> = { done: "✅", working: "🧠", blocked: "❓", retry: "🟡", error: "🔴" };
+type AgentState = "done" | "working" | "waiting" | "blocked" | "retry" | "error";
+const STATE_ICON: Record<AgentState, string> = { done: "✅", working: "🧠", waiting: "🕐", blocked: "❓", retry: "🟡", error: "🔴" };
 const STATE_SOUND: Partial<Record<AgentState, string>> = {
 	blocked: IS_MAC ? "/System/Library/Sounds/Ping.aiff" : "/usr/share/sounds/freedesktop/stereo/message.oga",
 	done: IS_MAC ? "/System/Library/Sounds/Glass.aiff" : "/usr/share/sounds/freedesktop/stereo/complete.oga",
@@ -32,8 +30,8 @@ const STATE_SOUND: Partial<Record<AgentState, string>> = {
 // retry/error reports expire so a crashed session cannot leave a stale alarm.
 const STALE_TTL_MS = 3_600_000;
 
-const ALL_TOKENS = ["coordinator_state_icon", "coordinator_state_text", "dirty", "pr", "ci", "test_result"] as const;
-const PROJECT_TOKENS = ["dirty", "pr", "ci", "test_result"] as const;
+const ALL_TOKENS = ["coordinator_state_icon", "coordinator_state_text", "pr", "ci", "test_result"] as const;
+const PROJECT_TOKENS = ["pr", "ci", "test_result"] as const;
 type ProjectToken = (typeof PROJECT_TOKENS)[number];
 // key = token name = report key
 type ProjectState = Partial<Record<ProjectToken, string>>;
@@ -62,7 +60,6 @@ const PROJECT_FETCH_TIMEOUT_MS = 15_000;
 const REPORT_TIMEOUT_MS = 5_000;
 // under omp's SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS (2_000, runner.ts:104)
 const SHUTDOWN_REPORT_TIMEOUT_MS = 1_500;
-const FOCUS_RECONNECT_MS = 5_000;
 
 // Cross-instance channel: every extension load is a fresh module (omp imports `file?mtime=<tag>`),
 // but all sessions share one process. Each root session pushes its registration; any instance delivers to the newest.
@@ -90,7 +87,7 @@ type PullRequest = {
 let lastReportSeq = 0;
 
 function enabled(): boolean {
-	return HERDR_ENV === "1" && !!paneId && !!workspaceId && !nestedOmpSession;
+	return inPane && !nestedOmpSession;
 }
 
 function nextReportSeq(): number {
@@ -104,7 +101,7 @@ function run(command: string, args: string[]): void {
 		.unref();
 }
 
-// Serialized `workspace report-metadata` for `source`: herdr ignores a report whose --seq is not newer than the last
+// Serialized `workspace report-metadata` for `source`: the multiplexer ignores a report whose --seq is not newer than the last
 // accepted one, so --seq is taken when a send starts and the next send waits for the CLI to exit.
 let reportQueue: string[][] = [];
 let inFlightReport: ChildProcess | undefined;
@@ -119,9 +116,9 @@ function drainReports(): Promise<void> {
 	draining ??= (async () => {
 		for (let args = reportQueue.shift(); args; args = reportQueue.shift()) {
 			const { promise, resolve } = Promise.withResolvers<void>();
+			if (!workspaceId) continue;
 			inFlightReport = execFile(
-				herdrBin,
-				["workspace", "report-metadata", workspaceId!, "--source", source, "--seq", String(nextReportSeq()), ...args],
+				...herdrCommand(["workspace", "report-metadata", workspaceId, "--source", source, "--seq", String(nextReportSeq()), ...args]),
 				{ timeout: REPORT_TIMEOUT_MS },
 				() => resolve(),
 			);
@@ -134,24 +131,23 @@ function drainReports(): Promise<void> {
 }
 
 // Shutdown only: drops superseded reports, kills the in-flight one (SIGKILL: a stuck CLI must not outlive omp), then
-// sends one ALL_TOKENS clear directly with a seq taken after the kill, so it is the newest herdr sees for the source.
+// sends one ALL_TOKENS clear directly with a seq taken after the kill, so it is the newest the multiplexer sees for the source.
 // Bounded by SHUTDOWN_REPORT_TIMEOUT_MS; never rejects.
 function clearAllTokens(): Promise<void> {
 	reportQueue = [];
 	inFlightReport?.kill("SIGKILL");
 	const { promise, resolve } = Promise.withResolvers<void>();
 	execFile(
-		herdrBin,
-		[
+		...herdrCommand([
 			"workspace",
 			"report-metadata",
-			workspaceId!,
+			workspaceId ?? "",
 			"--source",
 			source,
 			"--seq",
 			String(nextReportSeq()),
 			...ALL_TOKENS.flatMap(token => ["--clear-token", token]),
-		],
+		]),
 		{ timeout: SHUTDOWN_REPORT_TIMEOUT_MS, killSignal: "SIGKILL" },
 		() => resolve(),
 	);
@@ -164,24 +160,6 @@ function execFileText(command: string, args: string[], cwd: string, timeout: num
 		error ? reject(error) : resolve(stdout),
 	);
 	return promise;
-}
-
-async function dirtyToken(cwd: string): Promise<string | undefined> {
-	try {
-		const dirty = (
-			await execFileText(
-				"git",
-				["-C", cwd, "--no-pager", "status", "--porcelain=v1", "--untracked-files=normal"],
-				cwd,
-				PROJECT_FETCH_TIMEOUT_MS,
-			)
-		)
-			.split("\n")
-			.filter(Boolean).length;
-		return dirty > 0 ? `${dirty} dirty` : undefined;
-	} catch {
-		return undefined;
-	}
 }
 
 async function prTokens(cwd: string): Promise<Pick<ProjectState, "pr" | "ci">> {
@@ -259,85 +237,8 @@ function testResultToken(verb: string, passed: boolean): string {
 	return `${verb} ${passed ? "✓" : FLAG} ${new Date().toTimeString().slice(0, 5)}`;
 }
 
-function flagged(token: ProjectToken, value: string): boolean {
-	return token === "dirty" || value.includes(FLAG) || value.includes(THREADS);
-}
-
-async function workspaceFocused(): Promise<boolean> {
-	const { focused } = JSON.parse(
-		await execFileText(herdrBin, ["workspace", "get", workspaceId!], process.cwd(), REPORT_TIMEOUT_MS),
-	).result.workspace;
-	if (typeof focused !== "boolean") throw new Error("workspace get: no focused field");
-	return focused;
-}
-
-// Long-lived events.subscribe(workspace.focused) over HERDR_SOCKET_PATH. Per (re)connect: subscribe → ack →
-// readFocus(); every pushed workspace_focused line → readFocus() (events are invalidations, the read is the value).
-// Reads are single-flight and applied only when focusEpoch is unchanged. Returns stop().
-function subscribeWorkspaceFocus(onFocused: (focused: boolean) => void): () => void {
-	let focusEpoch = 0;
-	let socket: net.Socket | undefined;
-	let timer: NodeJS.Timeout | undefined;
-	// undefined: no read in flight; false/true: one in flight, true = read once more after it.
-	let rereadRequested: boolean | undefined;
-
-	async function readFocus(): Promise<void> {
-		if (rereadRequested !== undefined) {
-			rereadRequested = true;
-			return;
-		}
-		do {
-			rereadRequested = false;
-			const epoch = focusEpoch;
-			try {
-				const focused = await workspaceFocused();
-				if (epoch === focusEpoch) onFocused(focused);
-			} catch {
-				// Read failure keeps the previous value.
-			}
-		} while (rereadRequested);
-		rereadRequested = undefined;
-	}
-
-	function connect(): void {
-		const epoch = ++focusEpoch;
-		if (!socketEndpoint) return void readFocus();
-		function reconnect(): void {
-			if (epoch !== focusEpoch) return;
-			focusEpoch++;
-			socket?.destroy();
-			timer = setTimeout(connect, FOCUS_RECONNECT_MS);
-			timer.unref();
-		}
-		socket = net.createConnection(socketEndpoint);
-		socket.unref();
-		socket.on("error", reconnect).on("close", reconnect);
-		socket.on("connect", () =>
-			socket?.write(
-				`${JSON.stringify({ id: "sub_focus", method: "events.subscribe", params: { subscriptions: [{ type: "workspace.focused" }] } })}\n`,
-			),
-		);
-		createInterface({ input: socket }).on("line", line => {
-			if (epoch !== focusEpoch) return;
-			try {
-				// error covers events_lost
-				const { result, event, error } = JSON.parse(line);
-				if (error) reconnect();
-				else if (result?.type === "subscription_started" || event === "workspace_focused") void readFocus();
-			} catch {
-				// Not JSON: ignore the line.
-			}
-		});
-	}
-
-	connect();
-	return () => {
-		focusEpoch++;
-		// A read in flight may finish, but must not loop into a read under the new epoch.
-		if (rereadRequested) rereadRequested = false;
-		clearTimeout(timer);
-		socket?.destroy();
-	};
+function flagged(value: string): boolean {
+	return value.includes(FLAG) || value.includes(THREADS);
 }
 
 function playSound(state: AgentState): void {
@@ -347,11 +248,11 @@ function playSound(state: AgentState): void {
 
 function crewAttention(): Promise<"blocked" | undefined> {
 	const { promise, resolve, reject } = Promise.withResolvers<"blocked" | undefined>();
-	execFile(herdrBin, ["tab", "list", "--workspace", workspaceId!], (error, stdout) => {
+	execFile(...herdrCommand(["tab", "list", "--workspace", workspaceId!]), (error, stdout) => {
 		if (error) return reject(error);
 		try {
 			const tabs: { label?: string }[] = JSON.parse(stdout).result.tabs;
-			resolve(tabs.some(tab => !!tab.label?.includes("·") && tab.label.endsWith(" !")) ? "blocked" : undefined);
+			resolve(tabs.some(tab => !!tab.label?.endsWith(" !")) ? "blocked" : undefined);
 		} catch (parseError) {
 			reject(parseError);
 		}
@@ -367,7 +268,7 @@ function lastAssistantMessage(messages: AgentEndEvent["messages"]): { stopReason
 	return undefined;
 }
 
-export default function herdrOmpCoordinator(pi: ExtensionAPI): void {
+export default function rexOmpCoordinator(pi: ExtensionAPI): void {
 	pi.registerFlag("worker", {
 		type: "boolean",
 		default: false,
@@ -384,9 +285,7 @@ export default function herdrOmpCoordinator(pi: ExtensionAPI): void {
 	let shutdown = false;
 	let retryCancelled = false;
 	let errorNotified = false;
-	let focused = false;
 	let projectState: ProjectState = {};
-	let stopFocusSubscription: (() => void) | undefined;
 	// this root's own entry in shared.registrations
 	let registration: CoordinatorRegistration | undefined;
 	let refreshInFlight: Promise<void> | undefined;
@@ -406,22 +305,23 @@ export default function herdrOmpCoordinator(pi: ExtensionAPI): void {
 		const ttl = state === "retry" || state === "error";
 		reportMetadata([
 			...(state ? ["--token", `${token}=${STATE_ICON[state]}`] : ["--clear-token", token]),
-			...(state && focused ? ["--token", `coordinator_state_text=${state}`] : ["--clear-token", "coordinator_state_text"]),
+			"--clear-token",
+			"coordinator_state_text",
 			...(ttl ? ["--ttl-ms", String(STALE_TTL_MS)] : []),
 		]);
 	}
 
-	// Focused row: every token; unfocused rows: flagged tokens only.
+	// Unflagged tokens are cleared: not every multiplexer can say whether the user looks at this workspace.
 	function reportProjectState(): void {
 		reportMetadata(
 			PROJECT_TOKENS.flatMap(token => {
 				const value = projectState[token];
-				return value && (focused || flagged(token, value)) ? ["--token", `${token}=${value}`] : ["--clear-token", token];
+				return value && flagged(value) ? ["--token", `${token}=${value}`] : ["--clear-token", token];
 			}),
 		);
 	}
 
-	// The only place gh/git run. Coalesced: at most one in flight, at most one queued; the queued run uses the
+	// The only place gh runs. Coalesced: at most one in flight, at most one queued; the queued run uses the
 	// latest requested ctx (its cwd).
 	function refreshProjectState(ctx: ExtensionContext): Promise<void> {
 		if (refreshInFlight) {
@@ -433,10 +333,10 @@ export default function herdrOmpCoordinator(pi: ExtensionAPI): void {
 				ctx = refreshRequested ?? ctx;
 				refreshRequested = undefined;
 				const epoch = turnEpoch;
-				const [dirty, { pr, ci }] = await Promise.all([dirtyToken(ctx.cwd), prTokens(ctx.cwd)]);
+				const { pr, ci } = await prTokens(ctx.cwd);
 				if (epoch === turnEpoch && !shutdown) {
 					// test_result read after the await: a subagent result landed meanwhile survives.
-					projectState = { dirty, pr, ci, test_result: projectState.test_result };
+					projectState = { pr, ci, test_result: projectState.test_result };
 					reportProjectState();
 				}
 			} while (!shutdown && refreshRequested);
@@ -476,6 +376,10 @@ export default function herdrOmpCoordinator(pi: ExtensionAPI): void {
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (!rootSession(ctx)) return;
+		workspaceId = JSON.parse(await execFileText(...herdrCommand(["pane", "current", "--current"]), process.cwd(), REPORT_TIMEOUT_MS)).result.pane.workspace_id;
+		// ponytail: $dirty was removed from ALL_TOKENS, so no shutdown clears it any more; clear a value a crashed
+		// pre-removal session left behind. Delete once no such value can remain.
+		reportMetadata(["--clear-token", "dirty"]);
 		resetSession();
 		if (ctx.isIdle() === false) lifecycle = "working";
 		if ((await refreshAttention()) !== "stale") reportStateIcon();
@@ -490,12 +394,6 @@ export default function herdrOmpCoordinator(pi: ExtensionAPI): void {
 			};
 			shared.registrations.push(registration);
 		}
-		// Initial focus arrives through the same callback after the first ack + read.
-		stopFocusSubscription ??= subscribeWorkspaceFocus(f => {
-			focused = f;
-			reportStateIcon();
-			reportProjectState();
-		});
 		void refreshProjectState(ctx);
 	});
 
@@ -515,7 +413,6 @@ export default function herdrOmpCoordinator(pi: ExtensionAPI): void {
 			const i = shared.registrations.indexOf(registration);
 			if (i >= 0) shared.registrations.splice(i, 1);
 		}
-		stopFocusSubscription?.();
 		lifecycle = attention = undefined;
 		projectState = {};
 		await clearAllTokens();
@@ -580,6 +477,8 @@ export default function herdrOmpCoordinator(pi: ExtensionAPI): void {
 		if (refreshed === "stale") return;
 		const appeared = refreshed === "appeared";
 		if (event.willContinue === true) {
+			// Yielded while background jobs (review-wait, crew/chef watch) can still wake it: waiting, not thinking.
+			if ("awaitingAsyncWork" in event && event.awaitingAsyncWork === true) lifecycle = "waiting";
 			reportStateIcon();
 			if (appeared) playSound("blocked");
 			return;
@@ -601,6 +500,12 @@ export default function herdrOmpCoordinator(pi: ExtensionAPI): void {
 		}
 		setLifecycle("done");
 		playSound(appeared ? "blocked" : "done");
+	});
+
+	// Background work drained without waking the session: nothing left to wait for.
+	pi.on("session_settled", (_event, ctx) => {
+		if (!rootSession(ctx) || lifecycle !== "waiting") return;
+		setLifecycle("done");
 	});
 
 	// Runs in every instance, incl. in-process subagents (no rootSession check): worker/nested sessions never

@@ -1,0 +1,14 @@
+# Files that earlier versions of this repository installed
+.omp/agent/commands/git-approval.md
+.omp/agent/extensions/herdr-omp-coordinator.ts
+.omp/agent/skills/code-review/assignments/researcher.md
+.omp/agent/skills/code-review/assignments/reviewer-findings.md
+.omp/agent/skills/code-review/assignments/reviewer-signoff.md
+.omp/agent/skills/code-review/assignments/reviewer-triage.md
+.omp/agent/skills/code-review/assignments/reviewer-verdict.md
+.omp/agent/skills/crewit/board
+.omp/agent/skills/stack-rebase/checks-test.sh
+.omp/agent/skills/stack-rebase/fixed-forms.sh
+.omp/agent/skills/stack-rebase/stack-rebase.graphql
+.omp/agent/skills/stack-rebase/todo-breaks-test.sh
+.omp/agent/skills/stack-rebase/todo-breaks.sh

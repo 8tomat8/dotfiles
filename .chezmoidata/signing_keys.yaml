@@ -1,0 +1,13 @@
+# Git signing keys of all machines. Each machine names its own in ~/.config/chezmoi/chezmoi.toml:
+#   [data]
+#   signing_key = "mac-2"
+# signingkey: a GPG fingerprint, or, with format ssh, a public key file relative to the home folder.
+signing_keys:
+  mac-1:
+    signingkey: D2E8A1A51704F16B3183238911521F373C4118B0
+  mac-2:
+    signingkey: 0E78FD3CC772993F9B2FF4F66928F32F98A51032
+  linux:
+    # YubiKey FIDO2 key: a touch per commit, no PIN. Made by hand on each machine.
+    format: ssh
+    signingkey: .ssh/git_signing_sk.pub

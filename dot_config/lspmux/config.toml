@@ -40,4 +40,12 @@ pass_environment = [
   "!XPC_*",
   "!__CF*",
   "!SECURITYSESSIONID",
+  # Per-pane variables omp inherits from its multiplexer (herdr panes, Rex
+  # blocks), pi/omp sessions and the gpg-agent tty; without these each omp pane
+  # spawns its own rust-analyzer for the same worktree.
+  "!GPG_TTY",
+  "!HERDR_*",
+  "!REX_*",
+  "!OSC7577_TOKEN",
+  "!PI_*",
 ]

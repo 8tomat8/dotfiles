@@ -1,1 +1,12 @@
 . "$HOME/.cargo/env"
+
+# omp antigravity-cli login workaround: https://github.com/can1357/oh-my-pi/issues/21562
+[[ ! -x "$HOME/.local/bin/agy-omp" ]] || export PI_AGY_PATH="$HOME/.local/bin/agy-omp"
+
+export PATH="$HOME/.local/bin:$PATH"
+
+# crewit: a pane keeps only its own multiplexer's variables; crew detects the multiplexer itself
+case ${TERM_PROGRAM:-} in
+  rex)   unset HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_SOCKET_PATH HERDR_BIN_PATH ;;
+  herdr) unset REX_BLOCK REX_SERVER OSC7577_TOKEN CREWIT_MULTIPLEXER CREWIT_HOME CHEF_HOME ;;
+esac

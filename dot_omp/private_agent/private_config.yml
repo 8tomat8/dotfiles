@@ -1,15 +1,16 @@
 modelRoles:
-  default: anthropic/claude-opus-5-5:high
-  implementation: anthropic/claude-opus-5-5:high
-  research: openai-codex/gpt-6.1-sol:medium
-  review: openai-codex/gpt-6-astra:xhigh
+  default: anthropic/claude-opus-5-6:high
+  implementation: anthropic/claude-opus-5-6:high
+  research: openai-codex/gpt-6.2-sol:medium
+  review: openai-codex/gpt-6.3-astra:xhigh
   plan: anthropic/claude-fable-5-2:high
   merge: anthropic/claude-fable-5-2:high
   slow: "@review"
   advisor: "@review"
-  judge: anthropic/claude-fable-5-2:high
+  judge: "@tiny"
   web: web/perplexity
   tiny: anthropic/claude-haiku-5-5:high
+  vision: google-ai-ultra/gemini-4-carbon:high
 browser:
   headless: true
 symbolPreset: nerd
@@ -32,10 +33,8 @@ retry:
   modelFallback: false
   usageAwareFallback: false
   fallbackChains:
+    judge: []
     web:
-      - google-gemini-cli/gemini-2.5-flash
-      - google-antigravity/gemini-2.5-flash
-      - google/gemini-2.5-flash
       - anthropic/claude-haiku-4-5
       - openai-codex/gpt-5.6-luna
       - xai/grok-4.5
@@ -83,4 +82,10 @@ codexResets:
   autoRedeem5h: "yes"
   autoRedeemWeekly: "yes"
 update:
-  auto: true
+  auto: false
+disabledProviders:
+  - claude-plugins
+disabledExtensions:
+  - extension-module:plan-tracker
+tui:
+  hyperlinks: always

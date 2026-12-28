@@ -71,7 +71,7 @@ HYPHEN_INSENSITIVE="true"
 # Example format: plugins=(rails git textmate ruby lighthouse)
 # Add wisely, as too many plugins slow down shell startup.
 plugins=(
-  git asdf kubectl aws docker-compose helm extract z zsh-history-substring-search
+  git asdf terraform kubectl aws docker-compose helm extract z zsh-history-substring-search
 )
 
 {{ if eq .chezmoi.os "linux" }}
@@ -130,7 +130,7 @@ export PATH="${ASDF_DATA_DIR:-$HOME/.asdf}/shims:$PATH"
 # Java
 {{ if eq .chezmoi.os "darwin" }}
 export JAVA_HOME="$(asdf where java)/zulu-17.jdk/Contents/Home"
-export PATH=$PATH:~/Projects/android/flutter/bin
+[[ -d ~/Projects/android/flutter/bin ]] && export PATH=$PATH:~/Projects/android/flutter/bin
 export ANDROID_HOME=~/Library/Android/sdk
 export PATH=$PATH:$ANDROID_HOME/emulator
 export PATH=$PATH:$ANDROID_HOME/platform-tools
@@ -157,12 +157,8 @@ unset _vew
 {{ end }}
 
 # Solana
-export PATH="{{ .chezmoi.homeDir }}/.local/share/solana/install/active_release/bin:$PATH"
+export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
 
-# git alias for home dir
-# Removed: dgit alias - migrated from bare-git to chezmoi
-# Local PATH
-export PATH=~/.local/bin:$PATH
 # Rust
 export PATH=~/.cargo/bin:$PATH
 export CARGO_INCREMENTAL=0
@@ -170,16 +166,8 @@ export CARGO_INCREMENTAL=0
 # Go bin PATH
 export PATH=~/Projects/go/bin:$PATH
 export GOPATH=~/Projects/go
-# bun
-export BUN_INSTALL="$HOME/.bun"
-export PATH="$BUN_INSTALL/bin:$PATH"
-[ -s "$BUN_INSTALL/_bun" ] && source "$BUN_INSTALL/_bun"
-{{- if eq .chezmoi.os "darwin" }}
-export CURL_SSL_BACKEND=secure-transport
-{{- end }}
-
-# Local secrets (not managed by chezmoi)
-[[ -r ~/.zsh_secrets ]] && source ~/.zsh_secrets
+# Opencode
+export PATH=~/.opencode/bin:$PATH
 
 # Misc aliases
 alias tig=lazygit
@@ -193,6 +181,12 @@ alias ppi="pnpm install && pnpm ios --device"
 alias ppb="pnpm prebuild --clean"
 alias cc=claude
 alias ccp="claude -p"
+alias oc=opencode
+{{- if eq .chezmoi.os "darwin" }}
+alias myip='curl https://httpbin.org/ip | jq -r .origin | pbcopy'
+# Apple's ssh: Homebrew's can be blocked from the LAN by macOS Local Network privacy (seen under herdr)
+alias ssh=/usr/bin/ssh
+{{- end }}
 review() { gh pr checkout "$1" && tuicr pr "$1"; }
 aws-shell() {
   aws sso login --profile "$1" || return
@@ -202,10 +196,14 @@ aws-shell() {
 }
 
 export GPG_TTY=$(tty)
+{{ if eq .chezmoi.os "darwin" }}
+# 1Password op cli
+export OP_BIOMETRIC_UNLOCK_ENABLED=true
 
-{{- if eq .chezmoi.os "darwin" }}
+export CURL_SSL_BACKEND=secure-transport
+
 # pnpm
-export PNPM_HOME="{{ .chezmoi.homeDir }}/Library/pnpm"
+export PNPM_HOME="$HOME/Library/pnpm"
 case ":$PATH:" in
 *":$PNPM_HOME:"*) ;;
 *) export PATH="$PNPM_HOME:$PATH" ;;
@@ -213,7 +211,7 @@ esac
 # pnpm end
 {{- else if eq .chezmoi.os "linux" }}
 # pnpm
-export PNPM_HOME="{{ .chezmoi.homeDir }}/.local/share/pnpm"
+export PNPM_HOME="$HOME/.local/share/pnpm"
 case ":$PATH:" in
 *":$PNPM_HOME:"*) ;;
 *) export PATH="$PNPM_HOME:$PATH" ;;
@@ -221,7 +219,18 @@ esac
 # pnpm end
 {{- end }}
 
+# bun
+export BUN_INSTALL="$HOME/.bun"
+export PATH="$BUN_INSTALL/bin:$PATH"
+[ -s "$BUN_INSTALL/_bun" ] && source "$BUN_INSTALL/_bun"
+
+# Last, so ~/.local/bin wins over every PATH line above
+export PATH=~/.local/bin:$PATH
+
 fuck() { fc -ln -1 | command fuck; }
 
-# omp: draw images via Kitty graphics (Ghostty -> herdr kitty_graphics).
+# omp: force the Kitty graphics protocol for images (in herdr: Ghostty -> herdr kitty_graphics).
 export PI_FORCE_IMAGE_PROTOCOL=kitty
+
+# Local secrets (not managed by chezmoi)
+[[ -r ~/.zsh_secrets ]] && source ~/.zsh_secrets
