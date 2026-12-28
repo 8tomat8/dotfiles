@@ -1,0 +1,43 @@
+#!/bin/bash
+# Spread every Device Hub simulator window left-to-right across workspace 6's monitor (no resize).
+# --hand-focus-back (on-window-detected): first return focus to the window that had it.
+device_hub_app_id=com.apple.dt.Devices   # Xcode 27+: Device Hub replaced Simulator.app (com.apple.iphonesimulator)
+
+hand_focus_back() {
+  # ponytail: one-slot history; two device windows detected before the first hand-back lands return focus to a device window.
+  #           Record the last non-device window in on-focus-changed if that shows up.
+  [[ $(aerospace list-windows --focused --format '%{app-bundle-id}') == "$device_hub_app_id" ]] || return 0
+  aerospace focus-back-and-forth || aerospace workspace-back-and-forth
+}
+
+spread_windows() { # $1 = %{monitor-appkit-nsscreen-screens-id} of workspace 6
+  osascript -l JavaScript - "$1" <<'JXA'
+ObjC.import('AppKit')
+function run(argv) {
+  const screens = $.NSScreen.screens
+  const screen = screens.objectAtIndex(Number(argv[0]) - 1)
+  const primary_screen = screens.objectAtIndex(0)
+  const visible_frame = screen.visibleFrame
+  // Cocoa is bottom-left origin; System Events is top-left origin of the primary screen.
+  const monitor_frame = {
+    x: visible_frame.origin.x,
+    y: primary_screen.frame.size.height - visible_frame.origin.y - visible_frame.size.height,
+    width: visible_frame.size.width,
+    height: visible_frame.size.height,
+  }
+  const simulator_windows = Application('System Events').processes.whose({ bundleIdentifier: 'com.apple.dt.Devices' })[0].windows()
+  simulator_windows.forEach((simulator_window, index) => {
+    const [width, height] = simulator_window.size()
+    const center_x = monitor_frame.x + monitor_frame.width * (index + 0.5) / simulator_windows.length
+    const x = Math.max(monitor_frame.x, Math.min(center_x - width / 2, monitor_frame.x + monitor_frame.width - width))
+    const y = monitor_frame.y + Math.max(0, (monitor_frame.height - height) / 2)
+    simulator_window.position = [Math.round(x), Math.round(y)]
+  })
+}
+JXA
+}
+
+[[ $1 == --hand-focus-back ]] && hand_focus_back   # before the sleep: the sooner focus is back, the fewer keys go astray
+sleep 0.5                                          # the window is still being laid out right after detection
+monitor_appkit_nsscreen_screens_id=$(aerospace list-workspaces --all --format '%{workspace}|%{monitor-appkit-nsscreen-screens-id}' | awk -F'|' '$1 == "6" { print $2 }')
+spread_windows "$monitor_appkit_nsscreen_screens_id"
