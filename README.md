@@ -34,6 +34,7 @@ The following files are ignored and must be set up manually:
 ## Cross-platform notes
 
 - **macOS**: Fully supported and tested.
+  - AeroSpace leaves an empty tile when an app hides its window on close. `aerospace-ghost-gc` removes it; `chezmoi apply` builds it with `swiftc` from `~/.local/bin/aerospace-ghost-gc.swift`.
 - **Linux**: CachyOS/Arch with KDE Plasma. System packages are not installed by chezmoi; see below.
   - AeroSpace is ported to KWin: `~/.local/share/kwin/scripts/aerospace-port` (workspaces, monitors, routing) plus the Krohnkite tiling script. Same `ctrl-cmd` shortcuts, with `cmd` = Super; resizing is `ctrl-cmd-alt-hjkl` instead of a resize mode.
   - lspmux runs as a systemd user service.

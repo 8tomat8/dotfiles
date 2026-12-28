@@ -1,0 +1,11 @@
+{{ if eq .chezmoi.os "darwin" -}}
+#!/bin/bash
+# Hash: {{ include "dot_local/bin/aerospace-ghost-gc.swift" | sha256sum }}
+set -euo pipefail
+echo "Building aerospace-ghost-gc..."
+bin="$HOME/.local/bin/aerospace-ghost-gc"
+swiftc -O "$bin.swift" -o "$bin.new"
+mv "$bin.new" "$bin"
+# Stop the resident old build; the next focus change starts the new one.
+pkill -f "^$bin\$" || true
+{{ end -}}

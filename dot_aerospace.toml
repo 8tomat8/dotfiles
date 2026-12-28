@@ -45,6 +45,8 @@ outer.right      = 0
 [mode.main.binding]
 # (bindings filled by Tasks 4 and 5)
 ctrl-cmd-b = 'exec-and-forget ~/.config/sketchybar/scripts/toggle_external_bar.sh'
+# Re-spread iOS Simulator windows across workspace 6
+ctrl-cmd-s = 'exec-and-forget ~/.local/bin/aerospace-spread-simulators'
 
 # === KEYBINDS:WORKSPACES ===
 ctrl-cmd-1 = 'workspace 1'
@@ -131,12 +133,26 @@ sketch = ['built-in']
     run = 'move-node-to-workspace 1'
 
 [[on-window-detected]]
+    if.app-id = 'org.alacritty'
+    run = 'move-node-to-workspace 2'
+
+[[on-window-detected]]
     if.app-id = 'com.mitchellh.ghostty'
     run = 'move-node-to-workspace 2'
 
 [[on-window-detected]]
     if.app-id = 'com.apple.Terminal'
     run = 'move-node-to-workspace 2'
+
+# Emulators and simulators live on WS6: iOS simulators (Device Hub, Xcode 27+) float, spread across its monitor
+[[on-window-detected]]
+    if.app-id = 'com.apple.dt.Devices'
+    run = ['move-node-to-workspace 6', 'layout floating', 'exec-and-forget ~/.local/bin/aerospace-spread-simulators --hand-focus-back']
+
+# Android emulator windows have no bundle id; match the qemu process name
+[[on-window-detected]]
+    if.app-name-regex-substring = 'qemu-system'
+    run = 'move-node-to-workspace 6'
 
 [[on-window-detected]]
     if.app-id = 'com.todesktop.230313mzl4w4u92'
