@@ -1,3 +1,4 @@
 [data]
   email = "{{ promptStringOnce . "email" "Email address" }}"
   headless = {{ promptBoolOnce . "headless" "Is this a headless server" }}
+  signing_key = "{{ promptStringOnce . "signing_key" "Git signing key, a name from .chezmoidata/signing_keys.yaml" }}"

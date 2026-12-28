@@ -1,9 +1,40 @@
 #!/usr/bin/env bash
-# crew — fixed-shape crewit operations over the herdr CLI. Usage: crew <sub> <run> ...
+# crew — fixed-shape crewit operations over the multiplexer this process runs in: Rex (rex.sh) or Herdr (herdr.sh). Usage: crew <sub> <run> ...
 set -euo pipefail
 export LC_ALL=en_US.UTF-8
-CREWIT_HOME=${CREWIT_HOME:-$HOME/.omp/crewit}
+multiplexer_detect() { # → stdout rex | herdr: the multiplexer of this process, first match:
+                     #   1 TERM_PROGRAM is rex or herdr → it: the innermost terminal sets it for its own panes; pane variables and CREWIT_MULTIPLEXER may be
+                     #     inherited from the pane the other multiplexer's server was started in
+                     #   2 exactly one pane variable is set (REX_BLOCK; HERDR_PANE_ID with HERDR_ENV=1) → its multiplexer (tmux or ssh inside a pane)
+                     #   3 both → CREWIT_MULTIPLEXER when set, else ONE stderr line, return 2   4 neither → ${CREWIT_MULTIPLEXER:-rex}
+  local pane=''
+  case ${TERM_PROGRAM:-} in rex|herdr) printf '%s\n' "$TERM_PROGRAM"; return;; esac
+  [[ ${HERDR_ENV:-} != 1 ]] || pane=${HERDR_PANE_ID:-}
+  if [[ -n ${REX_BLOCK:-} && -z $pane ]]; then echo rex
+  elif [[ -z ${REX_BLOCK:-} && -n $pane ]]; then echo herdr
+  elif [[ -n $pane && -z ${CREWIT_MULTIPLEXER:-} ]]; then
+    printf 'ambiguous multiplexer: REX_BLOCK and HERDR_PANE_ID are both set (export CREWIT_MULTIPLEXER)\n' >&2; return 2
+  else printf '%s\n' "${CREWIT_MULTIPLEXER:-rex}"; fi; }
+case ${CREWIT_MULTIPLEXER:-rex} in rex|herdr) ;; *) printf 'bad CREWIT_MULTIPLEXER: %s (herdr|rex)\n' "$CREWIT_MULTIPLEXER" >&2; exit 2;; esac
+CREWIT_MULTIPLEXER=$(multiplexer_detect) || exit 2   # read once (chef sources this file)
+CREWIT_HOME=${CREWIT_HOME:-$HOME/.omp/$CREWIT_MULTIPLEXER/crewit}   # the state home; an exported CREWIT_HOME wins, unless it is another multiplexer's
+[[ ! $CREWIT_HOME =~ ^"$HOME"/\.omp/(rex|herdr)/crewit/?$ || ${BASH_REMATCH[1]} == "$CREWIT_MULTIPLEXER" ]] ||
+  { printf 'CREWIT_HOME %s is the state home of another multiplexer\n' "$CREWIT_HOME" >&2; exit 2; }
 HERDR_ERRS=$(mktemp); trap 'rm -f "$HERDR_ERRS"' EXIT   # herdr error JSON held back on exit-0 paths; fail replays it (§4.1)
+# shellcheck source=/dev/null
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/$CREWIT_MULTIPLEXER.sh"   # the adapter: <multiplexer>_json _request _caller _pane_id_ok _tab_id_ok
+# herdr_json: the verb line "$@" (workspace|tab|pane|agent <verb> …, Herdr's CLI shape) → stdout=JSON on success; on an error: JSON to stderr, the error code to
+#   stdout, returns 1. herdr_request: stdin ONE request line {id, method, params} in Herdr's socket shape → stdout the reply line; always returns 0
+[[ $CREWIT_MULTIPLEXER == herdr ]] || {   # herdr.sh defines these two itself
+  herdr_json()    { "${CREWIT_MULTIPLEXER}_json" "$@"; }
+  herdr_request() { "${CREWIT_MULTIPLEXER}_request"; }
+}
+[[ $CREWIT_MULTIPLEXER != herdr ]] || herdr_state_home_check CREWIT_HOME   # a second Herdr server never shares the default state home
+pane_id_ok()  { "${CREWIT_MULTIPLEXER}_pane_id_ok" "$@"; }
+tab_id_ok()   { "${CREWIT_MULTIPLEXER}_tab_id_ok" "$@"; }
+if [[ $CREWIT_MULTIPLEXER == rex && ${BASH_SOURCE[0]} == "$0" && ${1:-} =~ ^(close|cleanup|reconcile)$ ]]; then   # their argument checks and teardown lock come before any Rex call:
+  CALLER_PANE=${REX_BLOCK:-} CALLER_TAB='' CALLER_WORKSPACE='' CALLER_PANE_ENV=REX_BLOCK REX_CALLER_LATE=yes   #   the caller is inspected once the command ended (main)
+else "${CREWIT_MULTIPLEXER}_caller"; fi                            # CALLER_PANE CALLER_TAB CALLER_WORKSPACE CALLER_PANE_ENV
 
 # CLI key → exact header text of the SKILL.md §4 registry table (§4.1).
 declare -A REG_COL=(
@@ -12,12 +43,36 @@ declare -A REG_COL=(
   [report]='report' [watcher]='watcher job'
 )
 REG_HEADER='| job | pane | agent | role alias | resolved model | worker session | task state | scope (owned paths) | depends on | acceptance | report | watcher job |'
-SPLIT_RATIO=0.72                                   # herdr `pane split --ratio` is the share the split-from (existing) pane keeps, so the right board gets 0.28 (E2)
-SKILL_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)   # the physical script, so the ~/.local/bin/crew symlink finds board/ and bin/ (E1)
-DOCK_ENTRY=$SKILL_DIR/board/dock.ts                # the production board program; never substituted
-GEOMETRY_FIXTURE=$SKILL_DIR/bin/board-geometry.sh  # smoke-only test fixture
-FORK_HEADER=$SKILL_DIR/board/fork-header.md       # static head of every board-topic fork's appended system prompt (crew topic)
-TOPIC_LAUNCHER=$SKILL_DIR/board/herdr-plugin/topic-pane.sh   # runs one board-topic fork (omp --fork|--resume) on the caller's terminal (crew topic)
+# Tab icon per registry role alias; chef and coordinator are the chef's and a coordinator's own tabs. label_text puts it first in every tab label,
+#   after the marker of its level: TAB_MARKER_COORD for the chef, a coordinator and a sub-coordinator (default), TAB_MARKER_RUN for every run tab.
+declare -A ROLE_ICON=(
+  [chef]='🧑‍🍳' [coordinator]='🧑‍✈️' [default]='🧑‍💼' [implementation]='🔨' [review]='🔍' [plan]='📐' [research]='🔭' [merge]='🔀'
+)
+TAB_MARKER_COORD='╰ '     # before the icon of the chef's, a coordinator's and a sub-coordinator's tab
+TAB_MARKER_RUN='╰── '     # before the icon of every run tab. Must not be a prefix of TAB_MARKER_COORD: label_role and label_bare drop it first
+PANE_CAP=8                                         # panes per tab (crew pane): the 2×2 split plan, then each of the four split down
+CREW_CLOSE_WAIT_S=${CREW_CLOSE_WAIT_S:-600}          # calibration knob: seconds a self close waits for its own coordinator's turn to end (chef's CHEF_CLOSE_WAIT_S)
+CREW_TEARDOWN_WAIT_S=${CREW_TEARDOWN_WAIT_S:-30}     # calibration knob: seconds a cleanup, a reconcile or a self close waits for another one of the same run to end
+# pane_class: jq over `herdr agent list` with --argjson rows (registry_rows as [{job,pane,state}]), smoke (job names with <job>.smoke)
+#   and panes (pane ids, record order) → one "<pane>\t<class>\t<job, else agent name, else pane>\t<agent_status or empty>" line per pane,
+#   in record order; class free|finished|settled|busy, first match (shared by cmd_pane and cmd_cleanup). Agent ↔ row as cmd_cleanup: by
+#   agent name with an equal or empty pane cell; an unnamed agent by pane.
+pane_class='
+  def finished: IN("stopped", "validated", "accepted");
+  [.result.agents[]?] as $agents
+  | $panes[] as $p
+  | (first($agents[] | select(.pane_id == $p)) // null) as $a
+  | [$rows[] | select(.pane == $p)] as $named
+  | (if $a == null then []
+     elif ($a.name // "") != "" then [$rows[] | select(.job == $a.name and (.pane == "" or .pane == $p))]
+     else $named end) as $own
+  | (if any(($own + $named)[]; .job | IN($smoke[])) then "busy"
+     elif $a != null then
+       (if ($own | length) > 0 and all($own[]; .state | finished) then "finished"
+        elif ($a.agent_status | IN("idle", "done")) then "settled" else "busy" end)
+     elif ($named | length) == 0 then "free"
+     elif all($named[]; .state | finished) then "finished" else "busy" end) as $class
+  | [$p, $class, ([($own + $named)[].job, $a.name, $p] | map(select(. != null and . != "")) | first), ($a.agent_status // "")] | @tsv'
 SMOKE_SCOPE='smoke (Main-owned)'                   # registry scope cell of a smoke job
 KEYS_ALLOWED=(enter esc up down left right pgup pgdn alt+x ctrl+alt+x ctrl+o a r w h j k m c t 1 2 '[' ']' tab shift+tab)   # crew smoke keys: Herdr key spellings, nothing else
 
@@ -33,16 +88,6 @@ load_run()   { # $1=run → DIR=$CREWIT_HOME/$1; source $DIR/crew.env; die if mi
   [[ -f $DIR/crew.env ]] || die "no run $1: $DIR/crew.env missing (run crew init first)"
   # shellcheck source=/dev/null
   source "$DIR/crew.env"; }
-herdr_json() { # runs herdr "$@"; stdout=JSON on success; on herdr error: JSON to stderr, the error code to stdout, returns 1
-  local errf out code rc=0
-  errf=$(mktemp)
-  out=$(herdr "$@" 2>"$errf") || rc=$?
-  if ((rc == 0)); then rm -f "$errf"; printf '%s\n' "$out"; return 0; fi
-  cat "$errf" >&2
-  code=$(jq -r '.error.code // ""' <"$errf" 2>/dev/null) || code=""
-  rm -f "$errf"
-  printf '%s\n' "${code:-herdr_error}"
-  return 1; }
 name_pane()  { # $1=pane $2=name → herdr pane rename; failure → error=pane_rename, exit 1 (herdr JSON already on stderr)
   local j; j=$(herdr_json pane rename "$1" "$2") || fail "error=pane_rename pane=$1 code=$j"; }
 agent_field(){ # $1=job $2=jq path under .result.agent → value, "" on null, "gone" for agent_status when agent_not_found
@@ -51,10 +96,12 @@ agent_field(){ # $1=job $2=jq path under .result.agent → value, "" on null, "g
   elif [[ $j == agent_not_found && $2 == agent_status ]]; then echo gone
   else echo ""; fi; }
 report_path(){ printf '%s/%s.report.md' "$DIR" "$1"; }
-report_state(){ # $1=job → fresh|stale|missing  (mtime of report vs $DIR/$1.sent; no .sent → stale if file exists)
+report_state(){ # $1=job → fresh|seen|stale|missing  (mtime of report vs $DIR/$1.sent; no .sent → stale if file exists;
+                #   seen: $DIR/$1.seen exists and the report is not newer than it — a report a `crew watch --until report` delivered)
   local rp; rp=$(report_path "$1")
   if [[ ! -f $rp ]]; then echo missing
   elif [[ ! -f $DIR/$1.sent || $rp -ot $DIR/$1.sent ]]; then echo stale
+  elif [[ -f $DIR/$1.seen && ! $rp -nt $DIR/$1.seen ]]; then echo seen
   else echo fresh; fi; }
 resolve_model(){ # $1=role → concrete id from config.yml modelRoles; one "@alias" hop; ":effort" stripped
   local r=${1#@} v cfg=$HOME/.omp/agent/config.yml
@@ -63,21 +110,202 @@ resolve_model(){ # $1=role → concrete id from config.yml modelRoles; one "@ali
   [[ -n $v && $v != @* ]] || die "no modelRoles entry for @$r in $cfg"
   case ${v##*:} in off|minimal|low|medium|high|xhigh) v=${v%:*};; esac
   printf '%s\n' "$v"; }
-thinking_for(){ # $1=role → high|xhigh (§4.1 table); unknown role → die
+thinking_for(){ # $1=role → high|xhigh (§4.1 table); default = nested coordinator → high; unknown role → die
   case ${1#@} in
-    implementation|research|plan|merge) echo high;;
+    implementation|research|plan|merge|default) echo high;;
     review) echo xhigh;;
-    *) die "unknown role: $1 (implementation|research|review|plan|merge)";;
+    *) die "unknown role: $1 (implementation|research|review|plan|merge|default)";;
   esac; }
-label_text()  { # $1=run $2=P<n> $3=what $4=state → "<run>·P<n>·<what>[ !| ✓| ✕]", ≤28 chars by shortening <what> only
-  local base="$1·$2·" what=$3 suf max
+label_text()  { # $1=role $2=base $3=what $4=state → "<marker><ROLE_ICON> <base>·<what>[ !| ✓| ✕]" ("<marker><ROLE_ICON> <what>…" when base is empty), ≤28
+               #   chars after "<marker><icon> " by shortening <what> only (a run tab: base empty, what "<run>"; an old run's review|work tab: base "<run>";
+               #   an old phase tab: base "<run>·P<n>"). <marker>: TAB_MARKER_COORD for chef|coordinator|default, else TAB_MARKER_RUN
+  local icon=${ROLE_ICON[$1]:-} mark=$TAB_MARKER_RUN base=${2:+$2·} what=$3 suf max
+  [[ -n $icon ]] || die "unknown tab role: $1 (${!ROLE_ICON[*]})"
+  case $1 in chef|coordinator|default) mark=$TAB_MARKER_COORD;; esac
   case $4 in
     working) suf='';; decision-needed) suf=' !';; validated) suf=' ✓';; stopped) suf=' ✕';;
     *) die "unknown label state: $4 (working|decision-needed|validated|stopped)";;
   esac
   max=$((28 - ${#base} - ${#suf}))
   ((max >= 1)) || die "label prefix too long: $base"
-  printf '%s%s%s\n' "$base" "${what:0:max}" "$suf"; }
+  printf '%s%s %s%s%s\n' "$mark" "$icon" "$base" "${what:0:max}" "$suf"; }
+label_role()  { # $1=label → the ROLE_ICON key whose "<icon> " starts it once every leading TAB_MARKER_RUN|TAB_MARKER_COORD is dropped; "" when none
+  local l=$1 p='' r
+  while [[ $l != "$p" ]]; do p=$l; l=${l#"$TAB_MARKER_RUN"}; l=${l#"$TAB_MARKER_COORD"}; done
+  for r in "${!ROLE_ICON[@]}"; do [[ $l != "${ROLE_ICON[$r]} "* ]] || { printf '%s\n' "$r"; return 0; }; done; }
+label_bare()  { # $1=label → its text without every leading TAB_MARKER_RUN|TAB_MARKER_COORD and "<ROLE_ICON> " (state suffix kept), for label_text to rebuild
+  local l=$1 p='' r
+  while [[ $l != "$p" ]]; do
+    p=$l; l=${l#"$TAB_MARKER_RUN"}; l=${l#"$TAB_MARKER_COORD"}
+    for r in "${!ROLE_ICON[@]}"; do l=${l#"${ROLE_ICON[$r]} "}; done
+  done
+  printf '%s\n' "$l"; }
+QUESTIONS_ICON='❓'   # the questions counter of a coordinator's or sub-coordinator's tab: "<label> ❓<n>", last in the label, after a state suffix
+label_questions(){ # $1=label → its questions counter, " ❓<n>" with the leading space: of a label that starts with TAB_MARKER_COORD and ends in it;
+               #   "" otherwise
+  # the test, in the one spelling shellcheck accepts (SC1087): [[ $1 =~ \ ${QUESTIONS_ICON}[0-9]+$ ]] → ${BASH_REMATCH[0]}
+  [[ $1 == "$TAB_MARKER_COORD"* && $1 =~ \ ${QUESTIONS_ICON}[0-9]+$ ]] || return 0
+  printf '%s\n' "${BASH_REMATCH[0]}"; }
+questions_show(){ # $1=the subcommand main just ran (it returned 0) → the calling coordinator's tab shows how many blocking questions its session holds.
+               #   Nothing, and no multiplexer call, unless ALL hold: $1 != watch (the one subcommand that outlives a turn: its
+               #   environment may be an older session's); PI_SESSION_FILE (omp sets it for every command of a session) is an absolute *.jsonl path;
+               #   CALLER_PANE is not empty and is COORD_PANE (the run $1 loaded; init: the pane it recorded). CALLER_PANE empty while the caller's own
+               #   pane variable ($CALLER_PANE_ENV) names COORD_PANE: rex_caller's inspection failed (a stopped server) → ONE stderr line
+               #   "warn: questions not shown: caller_unknown", no Rex call; a worker's pane or a caller outside a pane stays silent.
+               #   n = the items of "${PI_SESSION_FILE%.jsonl}/local/questions.json" titled "blocking — …" with Status pending or revisit: the <b> of the
+               #   questions line (bank-questions SKILL). No such file → n=0: obo archive removes the ledger, and a new session has none yet.
+               #   ONE tab get of CALLER_TAB; a label that does not start with TAB_MARKER_COORD → nothing more. plain = the label without
+               #   label_questions; want = plain, plus " ❓<n>" when n ≥ 1. want != the label → ONE tab rename to want.
+               #   Refused, while n ≥ 1 and the label held a counter → ONE tab rename to plain, so that no old number stays; refused too → the label
+               #   stays as it was. Never a second rename when the first already named plain (n=0), or when the label held no counter.
+               #   Never fails its caller, prints nothing on stdout, returns 0: a failure → ONE stderr line "warn: questions not shown: <code>"
+               #   (ledger_unreadable, or the code of the first herdr_json call that failed; its error JSON goes to $HERDR_ERRS, as in tab_order)
+  local ledger n=0 j cur plain want code=''
+  [[ $1 != watch && ${PI_SESSION_FILE:-} == /*.jsonl ]] || return 0
+  if [[ -z ${CALLER_PANE:-} ]]; then
+    if [[ -n ${COORD_PANE:-} && ${!CALLER_PANE_ENV:-} == "$COORD_PANE" ]]; then printf 'warn: questions not shown: caller_unknown\n' >&2; fi
+    return 0
+  fi
+  [[ $CALLER_PANE == "${COORD_PANE:-}" ]] || return 0
+  ledger=${PI_SESSION_FILE%.jsonl}/local/questions.json
+  if [[ -e $ledger || -L $ledger ]]; then
+    n=$(jq '[.items[]? | select((.title | startswith("blocking — ")) and (.fields.Status | IN("pending", "revisit")))] | length' "$ledger" 2>/dev/null) || n=''
+    [[ $n =~ ^[0-9]+$ ]] || { printf 'warn: questions not shown: ledger_unreadable\n' >&2; return 0; }
+  fi
+  if ! j=$(herdr_json tab get "$CALLER_TAB" 2>>"$HERDR_ERRS"); then code=$j
+  else
+    cur=$(jq -r '.result.tab.label // ""' <<<"$j")
+    [[ $cur == "$TAB_MARKER_COORD"* ]] || return 0
+    plain=${cur%"$(label_questions "$cur")"}; want=$plain
+    ((n == 0)) || want+=" $QUESTIONS_ICON$n"
+    if [[ $want != "$cur" ]] && ! code=$(herdr_json tab rename "$CALLER_TAB" "$want" 2>>"$HERDR_ERRS"); then
+      if ((n >= 1)) && [[ $plain != "$cur" ]]; then herdr_json tab rename "$CALLER_TAB" "$plain" >/dev/null 2>>"$HERDR_ERRS" || true; fi
+    else code=''; fi
+  fi
+  [[ -z $code ]] || printf 'warn: questions not shown: %s\n' "$code" >&2
+  return 0; }
+tab_records() { # $1=run dir → the name of every <record> whose <run dir>/<record>.tab exists, one per line: review work run default, then
+               #   resume-<n> per recovery tab (crew resume), then default-<job> per sub-coordinator tab (crew sub). default is the shared
+               #   sub-coordinator record of an older run: read, never written
+  local f
+  for f in "$1"/{review,work,run,default}.tab "$1"/resume-*.tab "$1"/default-*.tab; do [[ -f $f ]] || continue; f=${f##*/}; printf '%s\n' "${f%.tab}"; done; }
+tab_group()   { # $1=tab or pane id (run loaded) → "<record> <tab_id>" of the $DIR/<record>.tab (tab_records) that records it (as its tab_id or among its panes); nothing when none
+  local g t p
+  while IFS= read -r g; do
+    t=$(sed -n 's/^tab_id=//p' "$DIR/$g.tab"); p=$(sed -n 's/^panes=//p' "$DIR/$g.tab")
+    if [[ $1 == "$t" || ",$p," == *",$1,"* ]]; then printf '%s %s\n' "$g" "$t"; return 0; fi
+  done < <(tab_records "$DIR"); }
+tab_label()   { # $1=record $2=state [$3=pane $4=role: an assignment the registry does not hold yet] → label_text of the run's tab <record>.tab records; the
+               #   role of an assigned pane: a registry row naming a recorded pane, with a role alias.
+               #   run → "<icon> <run>": the shared role's icon when every assigned pane has the same role among review|implementation|plan|research|merge, else 🔨;
+               #   default-<job> (a sub-coordinator's own tab, crew sub) → "🧑‍💼 <job>"; default (an older run's shared sub-coordinator tab) → "🧑‍💼 <job>", the first assigned pane's job.
+               #   An old run's two tabs: review → "🔍 <run>·review"; work → "🔨 <run>·work", unless every assigned pane has the same role among
+               #   plan|research|merge → that role's icon, or default → "🧑‍💼 <job>"
+  local job pane r role='' mixed=no first='' panes
+  [[ $1 != review ]] || { label_text review "$RUN" review "$2"; return; }
+  panes=,$(sed -n 's/^panes=//p' "$DIR/$1.tab"),
+  while IFS=$'\037' read -r job pane r; do
+    [[ -z ${3:-} || $pane != "$3" ]] || r=$4
+    r=${r#@}
+    [[ -n $r && -n $pane && $panes == *",$pane,"* ]] || continue
+    if [[ -z $role ]]; then role=$r first=$job; elif [[ $r != "$role" ]]; then mixed=yes; fi
+  done < <(registry_rows 'role alias')
+  case $1:$mixed:$role in
+    default-*) label_text default '' "${1#default-}" "$2";;
+    run:no:review|run:no:plan|run:no:research|run:no:merge) label_text "$role" '' "$RUN" "$2";;
+    run:*) label_text implementation '' "$RUN" "$2";;
+    resume-*:*) label_text implementation '' "$RUN·restore ${1#resume-}" "$2";;
+    default:*) label_text default '' "${first:-$RUN}" "$2";;
+    work:no:plan|work:no:research|work:no:merge) label_text "$role" "$RUN" work "$2";;
+    work:no:default) label_text default '' "$first" "$2";;
+    *) label_text implementation "$RUN" work "$2";;
+  esac; }
+tab_order()   { # the workspace's tabs as a tree. A run is every $CREWIT_HOME/<run>/crew.env with this WORKSPACE; its owner tab is the tab
+               #   holding its COORD_PANE (pane list), else its COORD_TAB while that tab is listed; its tabs are the tab ids of its tab_records.
+               #   Each run tab is a child of its run's owner tab; a sub-coordinator tab (record default*, or a label "[marker]🧑‍💼 …") is one too.
+               #   Order: every root — a tab that owns a run or is labelled "[marker]🧑‍✈️ …", and is no run's tab — in its current order, each
+               #   followed by its children: its run tabs first, then its sub-coordinator tabs, each child with its own children the same way;
+               #   every tab not placed so after them, in its current order. ONE tab list and ONE pane list, then `tab move` for each tab from the
+               #   first out of place to the last out of place; nothing when in order.
+               #   Never fails its caller: an error → ONE stderr line "warn: tabs not ordered: <code>"
+  local tl pl recs t i code=''
+  recs=$(ws=$WORKSPACE   # "<coord pane>\t<coord tab>\t<record, - for the run itself>\t<tab id>" per run of this workspace and per record of it
+    for f in "$CREWIT_HOME"/*/crew.env; do
+      [[ -f $f ]] || continue
+      unset WORKSPACE COORD_PANE COORD_TAB
+      # shellcheck source=/dev/null
+      source "$f" 2>/dev/null || continue
+      [[ ${WORKSPACE:-} == "$ws" ]] || continue
+      printf '%s\t%s\t-\t\n' "${COORD_PANE:-}" "${COORD_TAB:-}"
+      while IFS= read -r r; do printf '%s\t%s\t%s\t%s\n' "${COORD_PANE:-}" "${COORD_TAB:-}" "$r" "$(sed -n 's/^tab_id=//p' "${f%/*}/$r.tab")"; done < <(tab_records "${f%/*}")
+    done 2>/dev/null)
+  if ! tl=$(herdr_json tab list --workspace "$WORKSPACE" 2>>"$HERDR_ERRS"); then code=$tl
+  elif ! pl=$(herdr_json pane list --workspace "$WORKSPACE" 2>>"$HERDR_ERRS"); then code=$pl
+  else
+    while IFS=$'\t' read -r i t; do
+      if ! code=$(herdr_json tab move "$t" "$i" 2>>"$HERDR_ERRS"); then break; fi
+      code=''
+    done < <(jq -r --arg c "${ROLE_ICON[coordinator]} " --arg s "${ROLE_ICON[default]} " --arg mr "$TAB_MARKER_RUN" --arg mc "$TAB_MARKER_COORD" \
+      --argjson pl "$pl" --arg recs "$recs" '
+      def unmark: (ltrimstr($mr) | ltrimstr($mc)) as $u | if $u == . then . else $u | unmark end;
+      ([.result.tabs[]?] | sort_by(.number)) as $all | [$all[].tab_id] as $ids
+      | (reduce $all[] as $x ({}; .[$x.tab_id] = ($x.label // "" | unmark))) as $lab
+      | (reduce ($pl.result.panes[]?) as $p ({}; .[$p.pane_id] = $p.tab_id)) as $ptab
+      | [$recs | split("\n")[] | select(. != "") | split("\t")
+         | {owner: ($ptab[.[0]] // (if .[1] | IN($ids[]) then .[1] else null end)), rec: .[2], tab: (.[3] // "")}
+         | select(.owner != null and (.owner | IN($ids[])))] as $own
+      | (reduce $own[] as $e ({owns: {}, kids: {}, child: {}, sub: {}};
+          .owns[$e.owner] = true
+          | if $e.tab != "" and ($e.tab | IN($ids[])) and $e.tab != $e.owner and (.child[$e.tab] | not) then
+              .kids[$e.owner] += [$e.tab] | .child[$e.tab] = true | .sub[$e.tab] = ($e.rec | startswith("default"))
+            else . end)) as $g
+      | def issub($x): ($g.sub[$x] // false) or ($lab[$x] | startswith($s));
+        def kidsof($t): ($g.kids[$t] // []) as $k | [$ids[] | select(IN($k[]))] as $o
+          | [$o[] | select(issub(.) | not)] + [$o[] | select(issub(.))];
+        def visit($t): if .seen[$t] then . else .seen[$t] = true | .out += [$t] | reduce kidsof($t)[] as $c (.; visit($c)) end;
+      [$ids[] | select((($g.owns[.] // false) or ($lab[.] | startswith($c))) and (($g.child[.] // false) | not))] as $roots
+      | (reduce $roots[] as $r ({seen: {}, out: []}; visit($r)) | .out) as $tree
+      | ($tree + [$ids[] | select(IN($tree[]) | not)]) as $final
+      | [range(0; $final | length) | select($final[.] != $ids[.])] as $d
+      | if ($d | length) == 0 then empty else range($d[0]; $d[-1] + 1) as $i | "\($i + 1)\t\($final[$i])" end' <<<"$tl")
+  fi
+  [[ -z $code ]] || printf 'warn: tabs not ordered: %s\n' "$code" >&2; }
+tab_number()  { # $1=tab $2=its number read before a tab_order → its number now: tab_order may have moved it. A tab get that fails → $2.
+               #   On Rex $2, with no call: its output stays the number from before the ordering
+  local j
+  if [[ $CREWIT_MULTIPLEXER != rex ]] && j=$(herdr_json tab get "$1" 2>>"$HERDR_ERRS"); then jq -r --arg number "$2" '.result.tab.number // $number' <<<"$j"
+  else printf '%s\n' "$2"; fi; }
+tab_relabel() { # $1=tab $2=state, "" = its label's own [$3=pane $4=role: as tab_label] (run loaded) → the label: tab_label for a <group> tab; an old
+               #   "<run>·P<n>·<what>" tab keeps its text and icon (none: 🔍 for <what> review, else 🔨). When it differs: tab rename, every
+               #   "## Phase" line of the tab synced, tab_order. print: tab_id= number= label= — a questions counter on the tab (label_questions) is read off first and written back behind a new label that starts with TAB_MARKER_COORD; it is in no printed or recorded label
+  local tab=$1 state=$2 j l cur num new g role tmp rc=0 q
+  j=$(herdr_json tab get "$tab") || fail "error=$j"
+  cur=$(jq -r '.result.tab.label // ""' <<<"$j"); num=$(jq -r '.result.tab.number // ""' <<<"$j")
+  q=$(label_questions "$cur"); cur=${cur%"$q"}
+  case $cur in *' !') l=decision-needed;; *' ✓') l=validated;; *' ✕') l=stopped;; *) l=working;; esac
+  state=${state:-$l}; l=${cur% !}; l=${l% ✓}; l=${l% ✕}
+  read -r g _ < <(tab_group "$tab") || g=''
+  if [[ -n $g ]]; then new=$(tab_label "$g" "$state" "${@:3}") || exit
+  else
+    role=$(label_role "$l"); l=$(label_bare "$l")
+    [[ $l == *·* && -n ${l%·*} && -n ${l##*·} ]] || fail "error=not_a_crew_label tab_id=$tab label=$l"
+    [[ -n $role ]] || { role=implementation; [[ ${l##*·} != review ]] || role=review; }
+    new=$(label_text "$role" "${l%·*}" "${l##*·}" "$state") || exit   # split at the last ·: "<run>·P<n>·<what>"
+  fi
+  [[ $new == "$TAB_MARKER_COORD"* ]] || q=''   # only a coordinator-marked label carries a counter
+  if [[ $new != "$cur" ]]; then
+    j=$(herdr_json tab rename "$tab" "$new$q") || fail "error=$j"
+    tmp=$(mktemp "$REGISTRY.XXXXXX")
+    CREW_TAB="($tab)" CREW_LABEL=$new awk '
+      /^## Phase/ && index($0, ENVIRON["CREW_TAB"]) && (a = index($0, "«")) && (b = index($0, "»")) > a {
+        $0 = substr($0, 1, a + length("«") - 1) ENVIRON["CREW_LABEL"] substr($0, b) }
+      { print }
+    ' "$REGISTRY" >"$tmp" || rc=$?
+    if ((rc)); then rm -f "$tmp"; exit 1; fi
+    mv "$tmp" "$REGISTRY"
+    tab_order; num=$(tab_number "$tab" "$num")
+  fi
+  printf 'tab_id=%s number=%s label=%s\n' "$tab" "$num" "$new"; }
 registry_set(){ # $1=job, then key value pairs: awk maps CLI key → column index by header text (§4.1); replaces cells of the
                 #   job row (upsert under the LAST `## Phase` table if absent); unknown key → die; atomic tmp+mv
   local job=$1 k v cols='' vals='' sep='' tmp rc=0 us=$'\037'; shift
@@ -120,10 +348,10 @@ registry_set(){ # $1=job, then key value pairs: awk maps CLI key → column inde
   mv "$tmp" "$REGISTRY"; }
 registry_log(){ # $1=text → appends "- <ISO-8601 local time> <text>"
   printf -- '- %s %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$1" >>"$REGISTRY"; }
-registry_rows(){ # → one "job\037pane\037task state" line per row of every `| job |` table in $REGISTRY
-  awk -F'|' '
+registry_rows(){ # [$1=column, default "task state"] → one "job\037pane\037<column>" line per row of every `| job |` table in $REGISTRY
+  CREW_COL=${1:-task state} awk -F'|' '
     function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
-    /^\| *job *\|/ { pc = sc = 0; for (j = 2; j < NF; j++) { c = trim($j); if (c == "pane") pc = j; if (c == "task state") sc = j }; next }
+    /^\| *job *\|/ { pc = sc = 0; for (j = 2; j < NF; j++) { c = trim($j); if (c == "pane") pc = j; if (c == ENVIRON["CREW_COL"]) sc = j }; next }
     /^\|/ && trim($2) != "" && $0 !~ /^\|[ \t:|-]*$/ { printf "%s\037%s\037%s\n", trim($2), (pc ? trim($pc) : ""), (sc ? trim($sc) : "") }
   ' "$REGISTRY"; }
 phase_close(){ # $@=tab ids closed or gone → append " · closed" to each "## Phase" line whose every tab id (COORD_TAB aside) is
@@ -150,84 +378,68 @@ report_block(){ # $1=job $2=lines $3=watch $4=error [$5=.watch file ← line 1, 
   if [[ -n ${5:-} ]]; then { printf '%s\n' "$line" >"$5.tmp" && mv "$5.tmp" "$5"; } || rm -f "$5.tmp" "$5" || true; fi   # never a stale .watch
   printf '%s\n' "$line"
   if [[ $rs == fresh ]]; then head -n "$2" "$rp"
-  else echo '--- agent read 120 ---'; herdr agent read "$1" --source recent-unwrapped --lines 120 --format text || true; fi; }
+  else echo '--- agent read 120 ---'
+    herdr_json agent read "$1" --source recent-unwrapped --lines 120 --format text 2>/dev/null || true   # on an error the wake shows its one-word code
+  fi; }
 
-# Board/smoke guards (§2.1). Every unsuccessful herdr call is an unknown outcome: state kept, error reported, nothing inferred.
+# Pane/smoke guards (§2.1). Every unsuccessful herdr call is an unknown outcome: state kept, error reported, nothing inferred.
 # State helpers run in the calling shell (never in $(…)) so BOARD_*/SMOKE_* reach the caller; die = exit 2, nothing performed.
-caller_is()   { # $@=allowed pane ids (empty skipped) → die unless HERDR_PANE_ID equals one exactly
+caller_is()   { # $@=allowed pane ids (empty skipped) → die unless CALLER_PANE equals one exactly
   local a
-  [[ -n ${HERDR_PANE_ID:-} ]] || die "no HERDR_PANE_ID in the caller environment"
-  for a; do [[ -z $a || $a != "$HERDR_PANE_ID" ]] || return 0; done
-  die "caller pane $HERDR_PANE_ID is not an owner of this operation"; }
-pane_id_ok()  { [[ ${1:-} =~ ^[A-Za-z0-9]+:p[A-Za-z0-9]+$ ]]; }   # a split result failing this is a failed split
-board_state_read(){ # $1=state file [$2=recovery: also admits error/write_error/close_error] → 0 valid (sets BOARD_PANE BOARD_TARGET
-                    #   BOARD_PROG BOARD_ASSOC BOARD_STATE) | 3 absent | 4 malformed (not a regular file, link, unknown/missing key, bad value); no effect
-  local line n=0
-  BOARD_PANE='' BOARD_TARGET='' BOARD_PROG='' BOARD_ASSOC='' BOARD_STATE=''
+  [[ -n $CALLER_PANE ]] || die "no $CALLER_PANE_ENV in the caller environment"
+  for a; do [[ -z $a || $a != "$CALLER_PANE" ]] || return 0; done
+  die "caller pane $CALLER_PANE is not an owner of this operation"; }
+board_state_read(){ # $1=state file → 0 valid (sets BOARD_PANE BOARD_TARGET) | 3 absent | 4 malformed (not a regular file, link, unknown/missing key, bad value); no effect.
+                    #   <run dir>/board.pane is a pane record the removed board dock left; only rebind_pane still reads it, to close that pane.
+  local line n=0 prog='' assoc='' state=''
+  BOARD_PANE='' BOARD_TARGET=''
   [[ -e $1 || -L $1 ]] || return 3
   if [[ -f $1 && ! -L $1 && -r $1 ]]; then
     while IFS= read -r line || [[ -n $line ]]; do   # a nonempty unterminated last line is a line too
       case ${line%%=*} in
-        pane_id) BOARD_PANE=${line#*=};; target) BOARD_TARGET=${line#*=};; prog) BOARD_PROG=${line#*=};;
-        assoc) BOARD_ASSOC=${line#*=};; state) BOARD_STATE=${line#*=};;
-        error|write_error|close_error) [[ ${2:-} == recovery ]] && continue; n=99;;
+        pane_id) BOARD_PANE=${line#*=};; target) BOARD_TARGET=${line#*=};; prog) prog=${line#*=};;
+        assoc) assoc=${line#*=};; state) state=${line#*=};;
         *) n=99;;
       esac; n=$((n + 1))
     done <"$1"
-    if ((n == 5)) && pane_id_ok "$BOARD_PANE" && pane_id_ok "$BOARD_TARGET" &&
-       [[ $BOARD_PROG =~ ^(dock|geometry|dock:[a-z0-9][a-z0-9-]{0,9})$ && $BOARD_ASSOC =~ ^(coord|smoke:[a-z][a-z0-9_-]{0,31})$ &&
-          $BOARD_STATE =~ ^(opening|open)$ ]]; then return 0; fi
+    if ((n == 5)) && pane_id_ok "$BOARD_PANE" && pane_id_ok "$BOARD_TARGET" && [[ $prog == dock && $assoc == coord && $state =~ ^(opening|open)$ ]]; then return 0; fi
   fi
-  BOARD_PANE='' BOARD_TARGET='' BOARD_PROG='' BOARD_ASSOC='' BOARD_STATE=''
+  BOARD_PANE='' BOARD_TARGET=''
   return 4; }
 protected_pane(){ # $1=pane id $2=target pane → true when $1 is the target, COORD_PANE, the smoke pane or any registry pane
   local pane
   [[ $1 != "$2" && $1 != "$COORD_PANE" && $1 != "${SMOKE_PANE:-}" ]] || return 0
   while IFS=$'\037' read -r _ pane _; do [[ $pane != "$1" ]] || return 0; done < <(registry_rows)
   return 1; }
-board_assoc_ok(){ # $1=expected target $2=expected prog(s), space-separated $3=expected assoc → die unless the state read is this board's own
-  [[ $BOARD_TARGET == "$1" && " $2 " == *" $BOARD_PROG "* && $BOARD_ASSOC == "$3" ]] ||
-    die "board state target=$BOARD_TARGET prog=$BOARD_PROG assoc=$BOARD_ASSOC is not this board's (target=$1 prog=$2 assoc=$3)"
+board_assoc_ok(){ # $1=expected target → die unless the state read targets $1 and names no protected pane
+  [[ $BOARD_TARGET == "$1" ]] || die "board state target=$BOARD_TARGET is not this board's (target=$1)"
   if protected_pane "$BOARD_PANE" "$1"; then die "board state pane_id=$BOARD_PANE is a protected pane"; fi; }
 phase_tab()   { # $1=P<n> $2=tab_id → true when a "## Phase <n> … (<tab_id>)" line of $REGISTRY records the tab
   awk -v p="## Phase ${1#P} " -v t="($2)" 'index($0, p) == 1 && index($0, t) { f = 1 } END { exit !f }' "$REGISTRY"; }
-smoke_row()   { # $1=job → SMOKE_PANE SMOKE_TAB SMOKE_WORKSPACE SMOKE_FIXTURE_RUN SMOKE_FEATURE_RUN from $DIR/<job>.smoke; die unless its registry row and Phase 9 tab still match
+smoke_row()   { # $1=job → SMOKE_PANE SMOKE_TAB from $DIR/<job>.smoke; die unless its registry row and Phase 9 tab still match
   local line pane='' scope=''
-  SMOKE_PANE='' SMOKE_TAB='' SMOKE_WORKSPACE='' SMOKE_FIXTURE_RUN='' SMOKE_FEATURE_RUN=''
+  SMOKE_PANE='' SMOKE_TAB=''
   [[ -f $DIR/$1.smoke && ! -L $DIR/$1.smoke ]] || die "no smoke association for $1: $DIR/$1.smoke"
   while IFS= read -r line || [[ -n $line ]]; do   # a nonempty unterminated last line is a line too
     case ${line%%=*} in
-      tab_id) SMOKE_TAB=${line#*=};; pane_id) SMOKE_PANE=${line#*=};; workspace) SMOKE_WORKSPACE=${line#*=};;
-      fixture_run) SMOKE_FIXTURE_RUN=${line#*=};; feature_run) SMOKE_FEATURE_RUN=${line#*=};;
+      tab_id) SMOKE_TAB=${line#*=};; pane_id) SMOKE_PANE=${line#*=};;
     esac
   done <"$DIR/$1.smoke"
-  SMOKE_FEATURE_RUN=${SMOKE_FEATURE_RUN:--}   # a WRAP-0 association has no feature_run line: no feature run
   IFS=$'\037' read -r pane scope < <(awk -F'|' -v job="$1" -v sh="${REG_COL[scope]}" '
     function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
     /^\| *job *\|/ { pc = sc = 0; for (j = 2; j < NF; j++) { c = trim($j); if (c == "pane") pc = j; if (c == sh) sc = j }; next }
     /^\|/ && trim($2) == job { printf "%s\037%s\n", (pc ? trim($pc) : ""), (sc ? trim($sc) : ""); exit }' "$REGISTRY") || true
-  if ! { pane_id_ok "$SMOKE_PANE" && [[ -n $SMOKE_TAB && -n $SMOKE_FIXTURE_RUN && $pane == "$SMOKE_PANE" && $scope == "$SMOKE_SCOPE" &&
+  if ! { pane_id_ok "$SMOKE_PANE" && [[ -n $SMOKE_TAB && $pane == "$SMOKE_PANE" && $scope == "$SMOKE_SCOPE" &&
          $SMOKE_PANE != "$COORD_PANE" && $SMOKE_TAB != "$COORD_TAB" ]] && phase_tab P9 "$SMOKE_TAB"; }; then
     die "smoke association of $1 does not match its registry row (pane/scope) or a ## Phase 9 tab"
   fi; }
-smoke_prog_expected(){ # → the progs a board of this smoke job may run: geometry, plus dock:<fixture_run> when one is recorded
-  if [[ $SMOKE_FIXTURE_RUN == - ]]; then echo geometry; else echo "geometry dock:$SMOKE_FIXTURE_RUN"; fi; }
-board_lock()  { # $1=lock dir $2=op → holds this board's one lock until EXIT, or fails with no effect. An existing lock dir is always a
-                #   block: board_busy (rebind_busy for op rebind) without recovery metadata; board_recovery with it, except hide, which enters recovery mode
-  local rc=0 busy=board_busy
-  [[ $2 != rebind ]] || busy=rebind_busy
-  if mkdir "$1" 2>/dev/null; then BOARD_LOCK=$1; trap 'rm -f "$HERDR_ERRS"; board_unlock' EXIT; return 0; fi
-  [[ -f $1/recovery ]] || fail "error=$busy lock=$1"
-  board_state_read "$1/recovery" recovery || rc=$?
-  if [[ $2 == hide ]] && ((rc == 0)); then
-    mkdir "$1/recovering" 2>/dev/null || fail "error=$busy lock=$1"
-    BOARD_RECOVERY=$1/recovering; trap 'rm -f "$HERDR_ERRS"; board_unlock' EXIT; return 0
-  fi
-  fail "error=board_recovery lock=$1 recovery=$1/recovery${BOARD_PANE:+ orphan=$BOARD_PANE}"; }
-board_unlock(){ # EXIT: removes what board_lock took, except a lock retained as a recovery block (BOARD_LOCK_RETAIN)
-  [[ -z ${BOARD_RECOVERY:-} ]] || rmdir "$BOARD_RECOVERY" 2>/dev/null || true
-  [[ -n ${BOARD_LOCK:-} && -z ${BOARD_LOCK_RETAIN:-} ]] || return 0
-  rm -f "$BOARD_LOCK/state.tmp" 2>/dev/null || true; rmdir "$BOARD_LOCK" 2>/dev/null || true; }
+board_lock()  { # $1=lock dir → holds it until EXIT, or fails with no effect: an existing lock dir is error=rebind_busy
+  mkdir "$1" 2>/dev/null || fail "error=rebind_busy lock=$1"
+  BOARD_LOCK=$1; trap 'rm -f "$HERDR_ERRS"; board_unlock' EXIT; }
+board_unlock(){ # EXIT: removes what board_lock took
+  [[ -z ${BOARD_LOCK:-} ]] || rmdir "$BOARD_LOCK" 2>/dev/null || true; }
+prog_cmd()    { # $@=program words → one shell command line, each word escaped on its own
+  local c; c=$(printf '%q ' "$@"); printf '%s\n' "${c% }"; }
 session_header_ok(){ # $1=file $2=id → true when $1 is a regular file whose session header carries id == $2 exactly. The header is physical line 1, or line 2
                      #   when line 1 is the 18.15 fixed-width title slot (exactly one JSON object {"type":"title","v":1,…}, session-entries.d.ts); never any later line (E3)
   local l1='' l2=''
@@ -236,9 +448,9 @@ session_header_ok(){ # $1=file $2=id → true when $1 is a regular file whose se
   if jq -e -s 'length == 1 and (.[0] | type == "object" and .type == "title" and .v == 1 and (.title | type) == "string" and (.pad | type) == "string")' <<<"$l1" >/dev/null 2>&1; then l1=$l2; fi
   jq -e -s --arg id "$2" 'length == 1 and (.[0] | type == "object" and .type == "session" and .id == $id)' <<<"$l1" >/dev/null 2>&1; }   # exactly one JSON value, exact id
 feature_intent_check(){ # $1=RUN → returns when no intent is recorded for the calling pane, or the intent names exactly this init; else die (no effect)
-  local intent=$CREWIT_HOME/smoke-intent/${HERDR_PANE_ID:-} line seen=' ' parent_run='' job='' feature_run='' workspace='' s
+  local intent=$CREWIT_HOME/smoke-intent/$CALLER_PANE line seen=' ' parent_run='' job='' feature_run='' workspace='' s
   local smoke_pane='' smoke_feature_run='' smoke_workspace=''
-  [[ -n ${HERDR_PANE_ID:-} ]] || die "no HERDR_PANE_ID in the caller environment"   # fail closed: an unidentified pane never bypasses the intent check
+  [[ -n $CALLER_PANE ]] || die "no $CALLER_PANE_ENV in the caller environment"   # fail closed: an unidentified pane never bypasses the intent check
   [[ -e $intent || -L $intent ]] || return 0   # genuinely absent: ordinary production init, the only bypass
   [[ -f $intent && ! -L $intent ]] || die "feature intent malformed: $intent"
   while IFS= read -r line || [[ -n $line ]]; do
@@ -251,130 +463,22 @@ feature_intent_check(){ # $1=RUN → returns when no intent is recorded for the 
   [[ $parent_run =~ ^[a-z0-9][a-z0-9-]{0,9}$ && $job =~ ^[a-z][a-z0-9_-]{0,31}$ && $feature_run =~ ^[a-z0-9][a-z0-9-]{0,9}$ && -n $workspace ]] ||
     die "feature intent malformed: $intent"
   [[ $1 == "$feature_run" ]] || die "feature intent mismatch: this pane is recorded for feature run $feature_run (parent $parent_run/$job), not $1"
-  [[ ${HERDR_WORKSPACE_ID:-} == "$workspace" ]] || die "feature intent workspace mismatch"   # WORKSPACE is set only after pane current
+  [[ $CALLER_WORKSPACE == "$workspace" ]] || die "feature intent workspace mismatch"   # WORKSPACE is set only after pane current
   s=$CREWIT_HOME/$parent_run/$job.smoke
   [[ -f $s && ! -L $s ]] || die "feature intent orphaned"
   while IFS= read -r line || [[ -n $line ]]; do
     case ${line%%=*} in pane_id) smoke_pane=${line#*=};; feature_run) smoke_feature_run=${line#*=};; workspace) smoke_workspace=${line#*=};; esac
   done <"$s"
-  [[ $smoke_pane == "$HERDR_PANE_ID" && $smoke_feature_run == "$feature_run" && $smoke_workspace == "$workspace" ]] || die "feature intent orphaned"
+  [[ $smoke_pane == "$CALLER_PANE" && $smoke_feature_run == "$feature_run" && $smoke_workspace == "$workspace" ]] || die "feature intent orphaned"
   [[ ! -e $CREWIT_HOME/$1 && ! -L $CREWIT_HOME/$1 ]] || die "feature run $1 appeared since smoke start — not adopted"; }
-feature_intent_recorded(){ # $1=pane → true when $CREWIT_HOME/smoke-intent/$1 exists in any form (regular file, link or directory): a pane Main
-                           #   launched as a feature smoke session (§8b R2.1/A2). Genuinely absent is the only bypass, as in feature_intent_check.
-  [[ -n ${1:-} && ( -e $CREWIT_HOME/smoke-intent/$1 || -L $CREWIT_HOME/smoke-intent/$1 ) ]]; }
-smoke_target(){ # $1=target pane $2=assoc → true when the board's target is a Main-owned smoke session: a smoke:<job> association (geometry/fixture
-                #   board on SMOKE_PANE, cmd_smoke board) or a feature intent recorded for the target pane (feature board, assoc coord). Never focused by a test.
-  [[ $2 == smoke:* ]] || feature_intent_recorded "$1"; }
-feature_board_ctx(){ # $1=job $2=op → BOARD_PANE of the feature run's own board under that run's board.lock (parent run's smoke job); else no effect
-  local FDIR F_RUN F_REGISTRY F_COORD_PANE F_COORD_TAB F_WORKSPACE F_COORD_SESSION_ID F_COORD_SESSION_PATH rc=0 pane
-  [[ $SMOKE_FEATURE_RUN != - ]] || die "no feature run recorded for $1"
-  FDIR=$CREWIT_HOME/$SMOKE_FEATURE_RUN
-  [[ -f $FDIR/crew.env ]] || die "feature run $SMOKE_FEATURE_RUN not initialized"
-  # load_run's reader (source), confined to a subshell: the parent's RUN/REGISTRY/COORD_* are never replaced
-  # shellcheck disable=SC2034  # F_COORD_TAB is read with the other crew.env fields (§8b); nothing compares it
-  IFS=$'\037' read -r F_RUN F_REGISTRY F_COORD_PANE F_COORD_TAB F_WORKSPACE F_COORD_SESSION_ID F_COORD_SESSION_PATH < <(
-    unset RUN REGISTRY COORD_PANE COORD_TAB WORKSPACE COORD_SESSION_ID COORD_SESSION_PATH
-    # shellcheck source=/dev/null
-    source "$FDIR/crew.env" && printf '%s\037%s\037%s\037%s\037%s\037%s\037%s\n' "${RUN-}" "${REGISTRY-}" "${COORD_PANE-}" "${COORD_TAB-}" \
-      "${WORKSPACE-}" "${COORD_SESSION_ID-}" "${COORD_SESSION_PATH-}") || true
-  [[ $F_RUN == "$SMOKE_FEATURE_RUN" && $F_COORD_PANE == "$SMOKE_PANE" && $F_WORKSPACE == "$SMOKE_WORKSPACE" ]] ||
-    die "feature run $SMOKE_FEATURE_RUN is not owned by smoke job $1 (run/coordinator pane/workspace)"
-  [[ -n $F_COORD_SESSION_ID && $F_COORD_SESSION_ID != unavailable && $F_COORD_SESSION_ID != "$COORD_SESSION_ID" ]] ||
-    die "feature run $SMOKE_FEATURE_RUN has no own coordinator session id"
-  session_header_ok "$F_COORD_SESSION_PATH" "$F_COORD_SESSION_ID" || die "feature session not materialized/mismatched"
-  [[ -f $F_REGISTRY ]] || die "feature registry missing: $F_REGISTRY"
-  board_lock "$FDIR/board.lock" "$2"
-  board_state_read "$FDIR/board.pane" || rc=$?
-  case $rc in 3) die "no board open for feature run";; 4) fail "error=board_state_malformed file=$FDIR/board.pane";; esac
-  board_assoc_ok "$SMOKE_PANE" dock coord   # protected: parent COORD_PANE, SMOKE_PANE, parent registry panes
-  while IFS=$'\037' read -r _ pane _; do   # … and the feature run's own registry panes
-    [[ $pane != "$BOARD_PANE" ]] || die "board state pane_id=$BOARD_PANE is a protected pane"
-  done < <(REGISTRY=$F_REGISTRY registry_rows); }
-prog_cmd()    { # $@=program words → one shell command line, each word escaped on its own
-  local c; c=$(printf '%q ' "$@"); printf '%s\n' "${c% }"; }
-board_rollback(){ # $1=new pane $2=state file $3=herdr code $4=step → closes only the owned split result, then fails
-  local j
-  if j=$(herdr_json pane close "$1"); then rm -f "$2"; fail "error=$3 action=open step=$4 rolled_back=$1"; fi
-  fail "error=$3 action=open step=$4 orphan=$1 close_error=$j"; }
-board_write_rollback(){ # $1=new pane $2=target $3=lock dir $4=prog $5=assoc $6=error code $7=write_error → this pane's state is not saved:
-                        #   closes the split result, or retains the lock as the recovery block naming exactly that pane; never returns
-  local close_error recovery_error=''
-  if close_error=$(herdr_json pane close "$1"); then fail "error=$6 action=open rolled_back=$1 write_error=$7"; fi
-  BOARD_LOCK_RETAIN=1   # first, before any further fallible I/O: the lock dir now survives EXIT as the recovery block
-  printf 'pane_id=%s\ntarget=%s\nprog=%s\nassoc=%s\nstate=opening\nerror=%s\nwrite_error=%s\nclose_error=%s\n' \
-    "$1" "$2" "$4" "$5" "$6" "$7" "$close_error" >"$3/recovery" || recovery_error=recovery_write
-  fail "error=$6 action=open orphan=$1 write_error=$7 close_error=$close_error recovery=$3/recovery${recovery_error:+ recovery_error=$recovery_error}"; }
-board_open()  { # $1=target pane $2=state file $3=lock dir $4=prog $5=assoc $6…=program words → pane_id=<new> action=open | action=noop | error
-  local rc=0 j new file write_error='' tmp=$3/state.tmp
-  board_lock "$3" open
-  board_state_read "$2" || rc=$?
-  case $rc in   # a recorded board (open or opening) is never split again nor re-run: recovery is hide, then a fresh open
-    0) board_assoc_ok "$1" "$4" "$5"; echo "pane_id=$BOARD_PANE action=noop state=$BOARD_STATE"; return 0;;
-    4) fail "error=board_state_malformed action=open file=$2";;
-  esac
-  case $4 in geometry) file=$GEOMETRY_FIXTURE;; *) file=$DOCK_ENTRY;; esac
-  [[ -f $file ]] || die "error=program_missing prog=$4 file=$file"
-  j=$(herdr_json pane split --pane "$1" --direction right --ratio "$SPLIT_RATIO" --cwd "$DIR" --no-focus) || fail "error=$j action=open step=split"
-  new=$(jq -r '.result.pane.pane_id // ""' <<<"$j" 2>/dev/null) || new=''
-  pane_id_ok "$new" || fail "error=unexpected_herdr_json action=open step=split split_pane=$new"
-  if protected_pane "$new" "$1"; then fail "error=unexpected_herdr_json action=open step=split split_pane=$new protected=yes"; fi
-  # record first, create-only; every failure of this step takes the rollback below
-  if ! printf 'pane_id=%s\ntarget=%s\nprog=%s\nassoc=%s\nstate=opening\n' "$new" "$1" "$4" "$5" >"$tmp"; then write_error=tmp_write
-  elif [[ -e $2 || -L $2 ]]; then write_error=destination_exists
-  elif ! ln "$tmp" "$2" || [[ ! $2 -ef $tmp ]]; then write_error='link'; fi
-  rm -f "$tmp" 2>/dev/null || true
-  [[ -z $write_error ]] || board_write_rollback "$new" "$1" "$3" "$4" "$5" state_write "$write_error"
-  j=$(herdr_json pane rename "$new" "${RUN}·board") || board_rollback "$new" "$2" "$j" rename
-  j=$(herdr_json pane run "$new" "$(prog_cmd "${@:6}")") || board_rollback "$new" "$2" "$j" run   # one run attempt, ever
-  rc=0; board_state_read "$2" || rc=$?
-  if ((rc == 0)) && [[ $BOARD_PANE == "$new" && $BOARD_STATE == opening ]] &&
-     printf 'pane_id=%s\ntarget=%s\nprog=%s\nassoc=%s\nstate=open\n' "$new" "$1" "$4" "$5" >"$tmp" && mv "$tmp" "$2"; then
-    rc=0; board_state_read "$2" || rc=$?   # mv into a directory that replaced the state file also returns 0: verify what landed at $2
-    if ((rc == 0)) && [[ $BOARD_PANE == "$new" && $BOARD_STATE == open ]]; then echo "pane_id=$new action=open"; return 0; fi
-  fi
-  rm -f "$tmp" 2>/dev/null || true
-  rc=0; board_state_read "$2" || rc=$?
-  if ((rc == 0)) && [[ $BOARD_PANE == "$new" ]]; then   # this pane's state kept: the run was accepted, recovery is hide, never a replay
-    fail "error=state_commit action=open pane_id=$new state=$BOARD_STATE"
-  fi
-  write_error=destination_exists; [[ -e $2 || -L $2 ]] || write_error=destination_missing
-  board_write_rollback "$new" "$1" "$3" "$4" "$5" state_commit "$write_error"; }   # $2 no longer holds this pane: close it or keep the recovery block
-board_hide()  { # $1=target pane $2=state file $3=lock dir $4=expected prog(s) $5=assoc → action=hide | action=noop | error
-                #   closes the recorded owned pane (open, opening, or a recovery block); only a successful close removes state/block
-  local rc=0 j source=$2
-  board_lock "$3" hide
-  board_state_read "$2" || rc=$?
-  if [[ -n ${BOARD_RECOVERY:-} ]]; then
-    ((rc == 3)) || fail "error=board_state_conflict action=hide file=$2 recovery=$3/recovery"
-    board_state_read "$3/recovery" recovery || fail "error=board_recovery lock=$3 recovery=$3/recovery"
-    source=$3/recovery
-  else
-    case $rc in 3) echo action=noop; return 0;; 4) fail "error=board_state_malformed action=hide file=$2";; esac
-  fi
-  board_assoc_ok "$1" "$4" "$5"; caller_is "$COORD_PANE" "$BOARD_PANE"   # revalidated under the lock
-  j=$(herdr_json pane close "$BOARD_PANE") || fail "error=$j action=hide pane=$BOARD_PANE"
-  rm -f "$source"
-  if [[ -n ${BOARD_RECOVERY:-} ]]; then rmdir "$BOARD_RECOVERY" "$3" 2>/dev/null || true; fi
-  if smoke_target "$1" "$5"; then echo "action=hide pane=$BOARD_PANE focus=noop${BOARD_RECOVERY:+ recovered=yes}"; return 0; fi
-  j=$(herdr_json agent focus "$1") || { printf 'action=hide pane=%s focus=failed error=%s\n' "$BOARD_PANE" "$j"; exit 1; }
-  echo "action=hide pane=$BOARD_PANE${BOARD_RECOVERY:+ recovered=yes}"; }
-board_focus() { # $1=target pane $2=state file $3=lock dir $4=expected prog(s) $5=assoc → action=focus | error   (absent state allowed)
-  local rc=0 j
-  board_lock "$3" focus
-  board_state_read "$2" || rc=$?
-  case $rc in
-    0) board_assoc_ok "$1" "$4" "$5"; caller_is "$COORD_PANE" "$BOARD_PANE";;
-    3) caller_is "$COORD_PANE";;
-    *) fail "error=board_state_malformed action=focus file=$2";;
-  esac
-  if smoke_target "$1" "$5"; then echo "action=focus focus=noop"; return 0; fi
-  j=$(herdr_json agent focus "$1") || fail "error=$j action=focus"
-  echo action=focus; }
 
-cmd_init()    { # crew init <run> --registry <physical path> --session-id <id|unavailable> --session-path <p|unavailable> [--role @default] [--model <id>]
+cmd_init()    { # crew init <run> --registry <physical path> --session-id <id|unavailable> --session-path <p|unavailable> [--role @default] [--model <id>] [--nested]
+               #   --nested (takes no value): the calling tab is not renamed (it stays a pane of the main coordinator's sub-coordinator tab). Else the calling
+               #   tab becomes "╰ 🧑‍✈️ <project>" (`chef whoami`), or "╰ 🧑‍✈️ <its label without marker and icon>" when the caller is no chef project's coordinator (a questions counter on it left out); tab_order
   (($# >= 1)) || usage
-  local run=$1 reg='' sid='' spath='' role=@default model='' j dir b n; shift
+  local run=$1 reg='' sid='' spath='' role=@default model='' nested=no j dir b n t l; shift
   while (($#)); do
+    if [[ $1 == --nested ]]; then nested=yes; shift; continue; fi
     (($# >= 2)) || usage
     case $1 in
       --registry) reg=$2;; --session-id) sid=$2;; --session-path) spath=$2;; --role) role=$2;; --model) model=$2;;
@@ -383,7 +487,7 @@ cmd_init()    { # crew init <run> --registry <physical path> --session-id <id|un
   done
   [[ $run =~ ^[a-z0-9][a-z0-9-]{0,9}$ ]] || die "bad run slug: $run"
   [[ -n $reg && -n $sid && -n $spath ]] || usage
-  test "${HERDR_ENV:-}" = 1 || fail error=not_in_herdr
+  [[ -n $CALLER_PANE ]] || fail "error=not_in_$CREWIT_MULTIPLEXER"
   [[ ! $CREWIT_HOME$PWD$reg =~ [[:space:]] ]] || die "whitespace in CREWIT_HOME, PWD or --registry path"
   [[ -f $reg ]] || die "registry not found: $reg"
   feature_intent_check "$run"   # before resolve_model, pane current and any write
@@ -393,7 +497,16 @@ cmd_init()    { # crew init <run> --registry <physical path> --session-id <id|un
   COORD_TAB=$(jq -r '.result.pane.tab_id // ""' <<<"$j")
   COORD_PANE=$(jq -r '.result.pane.pane_id // ""' <<<"$j")
   [[ -n $WORKSPACE && -n $COORD_TAB && -n $COORD_PANE ]] || fail "error=unexpected_herdr_json cmd=pane_current"
-  j=$(herdr_json tab rename "${HERDR_TAB_ID:-$COORD_TAB}" "${run}·coord") || fail "error=$j"
+  if [[ $nested == no ]]; then
+    t=${CALLER_TAB:-$COORD_TAB}
+    if l=$("$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../chef/bin/chef" whoami 2>/dev/null); then l=${l#project=}; l=${l%% *}
+    else
+      j=$(herdr_json tab get "$t") || fail "error=$j"
+      l=$(jq -r '.result.tab.label // ""' <<<"$j"); l=$(label_bare "${l%"$(label_questions "$l")"}")
+    fi
+    j=$(herdr_json tab rename "$t" "$(label_text coordinator '' "${l:-$run}" working)") || fail "error=$j"
+    tab_order
+  fi
   dir=$CREWIT_HOME/$run; mkdir -p "$dir"
   if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     git status --porcelain >"$dir/baseline.txt"
@@ -407,41 +520,228 @@ cmd_init()    { # crew init <run> --registry <physical path> --session-id <id|un
   } >"$dir/crew.env"
   printf 'run=%s workspace=%s coord_tab=%s coord_pane=%s dir=%s registry=%s baseline=%s\n' \
     "$run" "$WORKSPACE" "$COORD_TAB" "$COORD_PANE" "$dir" "$reg" "$b"; }
-cmd_tab()     { # crew tab <run> P<n> <what> [N=1]   (1..4 else die); also writes DIR/P<n>.<tab_id>.panes
-  (($# >= 3 && $# <= 4)) || usage
-  load_run "$1"; local pn=$2 what=$3 n=${4:-1} label j tab num i src dirn
-  [[ $pn =~ ^P[0-9]+$ ]] || die "bad phase: $pn (P<n>)"
-  [[ $n =~ ^[1-4]$ ]] || die "pane count must be 1..4: $n"
-  label=$(label_text "$RUN" "$pn" "$what" working)
-  j=$(herdr_json tab create --workspace "$WORKSPACE" --cwd "$CWD" --label "$label" --no-focus) || fail "error=$j"
-  tab=$(jq -r '.result.tab.tab_id // ""' <<<"$j"); num=$(jq -r '.result.tab.number // ""' <<<"$j")
-  local -a panes=("$(jq -r '.result.root_pane.pane_id // ""' <<<"$j")")
-  [[ -n $tab && -n $num && -n ${panes[0]} ]] || fail "error=unexpected_herdr_json cmd=tab_create"
-  name_pane "${panes[0]}" "${RUN}·${pn}·${what}·1"
-  local -a plan=('' '0 right' '1 down' '0 down')   # §4.1: root→right · pane2→down · root→down
-  for ((i = 1; i < n; i++)); do
-    read -r src dirn <<<"${plan[i]}"
-    j=$(herdr_json pane split --pane "${panes[src]}" --direction "$dirn" --cwd "$CWD" --no-focus) || fail "error=$j tab_id=$tab"
-    panes+=("$(jq -r '.result.pane.pane_id // ""' <<<"$j")")
-    [[ -n ${panes[i]} ]] || fail "error=unexpected_herdr_json cmd=pane_split tab_id=$tab"
-    name_pane "${panes[i]}" "${RUN}·${pn}·${what}·$((i + 1))"
+tab_record_write(){ # $1=record $2=tab_id $3=orphan pane or empty, rest=panes (record order) → rewrites $DIR/<record>.tab: tab_id=, panes=, and
+                    #   orphan=<pane> while that pane is among the panes (a replacement whose close and rollback close both failed); tmp+mv
+  local record=$DIR/$1.tab tab_id=$2 orphan=$3 pane; shift 3
+  { printf 'tab_id=%s\npanes=%s\n' "$tab_id" "$(IFS=,; echo "$*")"
+    for pane; do if [[ -n $orphan && $pane == "$orphan" ]]; then printf 'orphan=%s\n' "$orphan"; break; fi; done
+  } >"$record.tmp"; mv "$record.tmp" "$record"; }
+run_tab()     { # $1=record $2=cwd $3=label of a tab this call creates → sets the caller's tab num label panes (record order) and root (root pane of a
+               #   tab this call created, else empty); rewrites $DIR/<record>.tab (tab_id=, panes=; cmd_pane cleared any orphan= before). The recorded tab is reused when herdr tab get succeeds and a recorded
+               #   pane is listed in that very tab (its label taken without a questions counter); else (tab_not_found, or none of our panes left there: that tab is left alone) a new tab
+               #   labelled $3 in $2 — for an old run's review|work record, its record removed and the caller's rec=run: the run tab, as run_tab run.
+               #   Recorded panes absent from pane list go to closed.panes first; a pane listed in another tab is only
+               #   dropped. Any other tab get error, or a pane list error, fails with the record untouched and nothing created.
+  local record=$DIR/$1.tab line j pl pane recorded_tab=''
+  local -a recorded=() ; local -A listed=()
+  tab='' num='' label='' root='' panes=()
+  if [[ -f $record ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+      case ${line%%=*} in tab_id) recorded_tab=${line#*=};; panes) IFS=, read -ra recorded <<<"${line#*=}";; esac
+    done <"$record"
+  fi
+  if [[ -n $recorded_tab ]]; then
+    if j=$(herdr_json tab get "$recorded_tab" 2>>"$HERDR_ERRS"); then tab=$recorded_tab
+    elif [[ $j != tab_not_found ]]; then fail "error=$j tab_id=$recorded_tab"; fi
+    pl=$(herdr_json pane list --workspace "$WORKSPACE") || fail "error=$pl tab_id=$recorded_tab"
+    while IFS=$'\t' read -r pane line; do listed[$pane]=$line; done < <(jq -r '.result.panes[]? | [.pane_id, .tab_id] | @tsv' <<<"$pl")
+    for pane in "${recorded[@]}"; do
+      if [[ -z ${listed[$pane]+x} ]]; then printf '%s\n' "$pane" >>"$DIR/closed.panes"   # confirmed gone
+      elif [[ -n $tab && ${listed[$pane]} == "$tab" ]]; then panes+=("$pane"); fi
+    done
+    if ((${#panes[@]})); then
+      num=$(jq -r '.result.tab.number // ""' <<<"$j"); label=$(jq -r '.result.tab.label // ""' <<<"$j"); label=${label%"$(label_questions "$label")"}
+    else tab=''; fi
+  fi
+  if [[ -z $tab && ( $1 == review || $1 == work ) ]]; then rm -f "$record"; rec=run; run_tab run "$2" "$3"; return; fi
+  if [[ -z $tab ]]; then
+    label=$3
+    j=$(herdr_json tab create --workspace "$WORKSPACE" --cwd "$2" --label "$label" --no-focus) || fail "error=$j"
+    tab=$(jq -r '.result.tab.tab_id // ""' <<<"$j"); num=$(jq -r '.result.tab.number // ""' <<<"$j")
+    root=$(jq -r '.result.root_pane.pane_id // ""' <<<"$j")
+    [[ -n $tab && -n $num && -n $root ]] || fail "error=unexpected_herdr_json cmd=tab_create"
+    panes=("$root")
+    tab_order
+  fi
+  tab_record_write "$1" "$tab" '' "${panes[@]}"; }
+cmd_pane()    { # crew pane <run> P<n> review|work <job>… [--cwd <abs dir>]   (1..8 jobs) → pane_place. default → exit 2 naming crew sub
+  (($# >= 3)) || usage
+  [[ $3 != default ]] || die "a sub-coordinator is launched only with: crew sub <run> <job> <body-file> [--cwd <layer dir>] [--model <exact id>]"
+  [[ $3 == review || $3 == work ]] || die "bad group: $3 (review|work)"
+  pane_place "$@"; }
+pane_place()  { # <run> P<n> review|work|default <job>… [--cwd <abs dir>] (default: one job, from cmd_sub only) → tab_id= number= panes=<in job order> label=
+               #   review|work → the run tab (record run; an old run's own review.tab or work.tab while it lasts), default → the job's own
+               #   sub-coordinator tab (record default-<job>); run_tab. A new run tab is "🔍 <run>" (review) or "🔨 <run>" (work), a new sub-coordinator tab "🧑‍💼 <job>".
+               #   Per job, first match: the root of a tab this call created → replace a free pane →
+               #   replace a finished pane (split right from it, then close it) → split. Every selected pane is taken once. Each job's
+               #   registry row is its reservation (pane cell only). Exit 2, before any herdr call: bad phase, group, job name or --cwd, a job
+               #   listed twice, more than PANE_CAP jobs, a job with a registry row. error=tab_full (no split, no close) when the jobs do not fit in
+               #   PANE_CAP panes. --cwd: an existing absolute directory without whitespace; the tab create and every split start there.
+               #   A replacement whose close and rollback close both fail stays recorded as orphan=; every later call first observes it
+               #   as run_tab and pane_class observe a pane (pane list, then agent list): absent → gone (closed.panes); listed in another
+               #   tab → moved (only dropped from the record); in the recorded tab with no agent and no unfinished row → herdr pane close
+               #   (pane_not_found = closed; closed.panes). The orphan is then cleared and the call goes on. An agent or an unfinished row
+               #   on it, a pane list, agent list or close error → error=recovery_required with nothing closed and nothing allocated.
+  (($# >= 3)) || usage
+  load_run "$1"; local pn=$2 group=$3 cwd=$CWD seen=' ' rec tab num label root al rows smoke j i l src dirn job pane old how replaceable=0 out='' orphan; shift 3
+  local -a jobs=() panes=() picked=() hows=() recorded=() plan=('' '0 right' '1 down' '0 down' '0 down' '1 down' '2 down' '3 down')   # §4.1: root→right · pane2→down · root→down, then each of the four down
+  local -A class=() who=() used=() listed=()
+  while (($#)); do
+    if [[ $1 == --cwd ]]; then
+      (($# == 2)) || usage
+      cwd=$2; shift 2
+      [[ $cwd == /* && $cwd != *[[:space:]]* && -d $cwd ]] || die "bad --cwd: $cwd (an existing absolute directory, no whitespace)"
+      continue
+    fi
+    jobs+=("$1"); shift
   done
-  local tmp rc=0; tmp=$(mktemp "$REGISTRY.XXXXXX")
-  CREW_PHASE="## Phase ${pn#P} — tab $num «${label}» ($tab) · gate: approved" CREW_HDR=$REG_HEADER awk '
-    !done && /^## Decisions & incidents/ { print ENVIRON["CREW_PHASE"]; print ENVIRON["CREW_HDR"]; done = 1 }
-    { print }
-    END { if (!done) { print ENVIRON["CREW_PHASE"]; print ENVIRON["CREW_HDR"] } }
-  ' "$REGISTRY" >"$tmp" || rc=$?
-  if ((rc)); then rm -f "$tmp"; exit 1; fi
-  mv "$tmp" "$REGISTRY"
-  printf 'panes=%s\n' "$(IFS=,; echo "${panes[*]}")" >"$DIR/$pn.$tab.panes.tmp"; mv "$DIR/$pn.$tab.panes.tmp" "$DIR/$pn.$tab.panes"
-  printf 'tab_id=%s number=%s panes=%s label=%s\n' "$tab" "$num" "$(IFS=,; echo "${panes[*]}")" "$label"; }
-cmd_assign()  { # crew assign <run> <job> <pane> <role> <body-file> [--model <exact id>]   — surface [A] only
+  [[ $pn =~ ^P[0-9]+$ ]] || die "bad phase: $pn (P<n>)"
+  [[ $group == review || $group == work || $group == default ]] || die "bad group: $group (review|work|default)"
+  ((${#jobs[@]} >= 1 && ${#jobs[@]} <= PANE_CAP)) || die "job count must be 1..$PANE_CAP: ${#jobs[@]}"
+  case $group in
+    default) ((${#jobs[@]} == 1)) || die "one sub-coordinator per tab: ${jobs[*]}"; rec=default-${jobs[0]};;
+    *) rec=$group; [[ -f $DIR/$group.tab ]] || rec=run;;
+  esac
+  for job in "${jobs[@]}"; do
+    valid_job "$job"
+    [[ $seen != *" $job "* ]] || die "job listed twice: $job"
+    seen+="$job "
+  done
+  while IFS=$'\037' read -r job _ _; do
+    [[ $seen != *" $job "* ]] || die "job $job already has a registry row"
+  done < <(registry_rows)
+  rows=$(registry_rows | jq -Rn '[inputs | split("\u001f") | {job: .[0], pane: .[1], state: .[2]}]')
+  smoke=$(find "$DIR" -maxdepth 1 -type f -name '*.smoke' -exec basename {} .smoke \; | jq -Rn '[inputs]')
+  orphan=$(sed -n 's/^orphan=//p' "$DIR/$rec.tab" 2>/dev/null) || orphan=''
+  if [[ -n $orphan ]]; then   # recovery: the orphan is observed and settled before anything is allocated
+    tab=$(sed -n 's/^tab_id=//p' "$DIR/$rec.tab")
+    IFS=, read -ra recorded <<<"$(sed -n 's/^panes=//p' "$DIR/$rec.tab")"
+    j=$(herdr_json pane list --workspace "$WORKSPACE" 2>>"$HERDR_ERRS") || fail "error=recovery_required group=$group tab_id=$tab orphan=$orphan"
+    while IFS=$'\t' read -r pane l; do listed[$pane]=$l; done < <(jq -r '.result.panes[]? | [.pane_id, .tab_id] | @tsv' <<<"$j")
+    if [[ -z ${listed[$orphan]+x} ]]; then how=gone              # confirmed gone, as run_tab records a pane absent from the list
+    elif [[ ${listed[$orphan]} != "$tab" ]]; then how=moved      # listed in another tab: not ours any more, never closed
+    else
+      al=$(herdr_json agent list 2>>"$HERDR_ERRS") || fail "error=recovery_required group=$group tab_id=$tab orphan=$orphan"
+      IFS=$'\t' read -r _ l _ j <<<"$(jq -r --argjson rows "$rows" --argjson smoke "$smoke" --argjson panes "$(jq -nc --arg p "$orphan" '[$p]')" \
+        "$pane_class" <<<"$al")"
+      [[ -z $j && ( $l == free || $l == finished ) ]] ||   # occupied: an agent on it, or an unfinished row naming it
+        fail "error=recovery_required group=$group tab_id=$tab orphan=$orphan"
+      j=$(herdr_json pane close "$orphan" 2>>"$HERDR_ERRS") || [[ $j == pane_not_found ]] ||
+        fail "error=recovery_required group=$group tab_id=$tab orphan=$orphan"
+      how=closed
+    fi
+    for i in "${!recorded[@]}"; do [[ ${recorded[i]} != "$orphan" ]] || unset 'recorded[i]'; done
+    tab_record_write "$rec" "$tab" '' "${recorded[@]}"
+    [[ $how == moved ]] || printf '%s\n' "$orphan" >>"$DIR/closed.panes"
+    registry_log "pane: orphan $orphan $how ($rec)"
+  fi
+  case $group in
+    default) l=$(label_text default '' "${jobs[0]}" working);;
+    review) l=$(label_text review '' "$RUN" working);;
+    *) l=$(label_text implementation '' "$RUN" working);;
+  esac
+  run_tab "$rec" "$cwd" "$l"
+  al=$(herdr_json agent list) || fail "error=$al tab_id=$tab"
+  while IFS=$'\t' read -r pane l job _; do class[$pane]=$l; who[$pane]=$job; done < <(jq -r --argjson rows "$rows" --argjson smoke "$smoke" \
+    --argjson panes "$(printf '%s\n' "${panes[@]}" | jq -Rn '[inputs | select(. != "")]')" "$pane_class" <<<"$al")
+  for pane in "${panes[@]}"; do
+    if [[ ${class[$pane]} == free || ${class[$pane]} == finished ]]; then replaceable=$((replaceable + 1)); fi
+  done
+  if ((${#jobs[@]} > replaceable + PANE_CAP - ${#panes[@]})); then
+    for pane in "${panes[@]}"; do out+=${out:+,}${who[$pane]}=${class[$pane]}; done
+    fail "error=tab_full group=$group tab_id=$tab cap=$PANE_CAP need=${#jobs[@]} panes=$out"
+  fi
+  for job in "${jobs[@]}"; do
+    i=''
+    for l in free finished; do
+      for src in "${!panes[@]}"; do
+        if [[ -z $i && ${class[${panes[src]}]:-} == "$l" && -z ${used[${panes[src]}]:-} ]]; then i=$src; fi
+      done
+    done
+    if [[ -n $i && ${panes[i]} == "$root" ]]; then pane=$root how=new
+    else
+      if [[ -n $i ]]; then old=${panes[i]}; src=$i dirn=right; else old=''; read -r src dirn <<<"${plan[${#panes[@]}]}"; fi
+      j=$(herdr_json pane split --pane "${panes[src]}" --direction "$dirn" --cwd "$cwd" --no-focus) || fail "error=$j tab_id=$tab"
+      pane=$(jq -r '.result.pane.pane_id // ""' <<<"$j" 2>/dev/null) || pane=''
+      pane_id_ok "$pane" || fail "error=unexpected_herdr_json cmd=pane_split tab_id=$tab split_pane=$pane"
+      panes+=("$pane"); how='split'
+      tab_record_write "$rec" "$tab" '' "${panes[@]}"
+      if [[ -n $old ]]; then   # replace: the new pane takes the old one's place once the old pane is closed
+        if j=$(herdr_json pane close "$old" 2>>"$HERDR_ERRS"); then
+          printf '%s\n' "$old" >>"$DIR/closed.panes"
+          panes[i]=$pane; unset 'panes[-1]'; how="replaced $old"
+        elif l=$(herdr_json pane close "$pane"); then   # roll back only the new pane: the record as it was
+          unset 'panes[-1]'
+          tab_record_write "$rec" "$tab" '' "${panes[@]}"
+          fail "error=$j tab_id=$tab step=close pane=$old rolled_back=$pane"
+        else   # both panes stay recorded, the new one as the orphan; nothing more is allocated until it is closed
+          tab_record_write "$rec" "$tab" "$pane" "${panes[@]}"
+          fail "error=$j tab_id=$tab step=close pane=$old orphan=$pane close_error=$l"
+        fi
+        tab_record_write "$rec" "$tab" '' "${panes[@]}"
+      fi
+    fi
+    used[$pane]=1; picked+=("$pane"); hows+=("$how")
+  done
+  l=$(grep '^## Phase' "$REGISTRY" | tail -n 1) || l=''
+  if [[ $l != "## Phase ${pn#P} "* || $l != *"($tab)"* || $l == *' · closed' ]]; then   # rows land under their own phase and tab
+    local tmp rc=0; tmp=$(mktemp "$REGISTRY.XXXXXX")
+    CREW_PHASE="## Phase ${pn#P} — tab $num «${label}» ($tab) · gate: approved" CREW_HDR=$REG_HEADER awk '
+      !done && /^## Decisions & incidents/ { print ENVIRON["CREW_PHASE"]; print ENVIRON["CREW_HDR"]; done = 1 }
+      { print }
+      END { if (!done) { print ENVIRON["CREW_PHASE"]; print ENVIRON["CREW_HDR"] } }
+    ' "$REGISTRY" >"$tmp" || rc=$?
+    if ((rc)); then rm -f "$tmp"; exit 1; fi
+    mv "$tmp" "$REGISTRY"
+  fi
+  for i in "${!jobs[@]}"; do
+    registry_set "${jobs[i]}" pane "${picked[i]}"
+    registry_log "pane: ${jobs[i]} → ${picked[i]} (${hows[i]})"
+  done
+  if [[ $label == *' ✓' || $label == *' ✕' ]]; then   # a new job in the tab: back to working (cmd_label's rename + Phase-line sync)
+    l=$(cmd_label "$RUN" "$tab" working) || fail "$l tab_id=$tab"
+    label=${l##* label=}; num=$(tab_number "$tab" "$num")
+  fi
+  printf 'tab_id=%s number=%s panes=%s label=%s\n' "$tab" "$num" "$(IFS=,; echo "${picked[*]}")" "$label"; }
+sub_pane_ok() { # $1=job $2=pane (run loaded) → die (exit 2) unless the pane is one crew sub opened for this job (record default-<job>) or a pane of an
+               #   older run's shared sub-coordinator record (default): role default runs nowhere else
+  local g; read -r g _ < <(tab_group "$2") || g=''
+  [[ $g == "default-$1" || $g == default ]] ||
+    die "role default (a sub-coordinator) runs only in the pane crew sub opens for it: crew sub <run> <job> <body-file> [--cwd <layer dir>] [--model <exact id>]"; }
+run_step()    { # $@=a command → runs it in a subshell under errexit; its stdout in STEP_OUT. Failure → that stdout printed, this call exits with its code
+  local f rc=0; f=$(mktemp)
+  set +e; ( set -e; "$@" ) >"$f"; rc=$?; set -e
+  STEP_OUT=$(<"$f"); rm -f "$f"
+  ((rc == 0)) || { [[ -z $STEP_OUT ]] || printf '%s\n' "$STEP_OUT"; exit "$rc"; }; }
+cmd_sub()     { # crew sub <run> <job> <body-file> [--cwd <layer dir>] [--model <exact id>] → job= pane= tab=
+               #   The one launch of a sub-coordinator (role default), in this order: its own tab "╰ 🧑‍💼 <job>" (pane_place default: record
+               #   default-<job>, the phase of the registry's last "## Phase" line, P0 when none) → crew assign <run> <job> <pane> default →
+               #   crew start <run> <job> <pane> default → crew send <run> <job> → tab_order. --model goes to assign and start. Each step as its own
+               #   command does it; the first that fails ends the call with that step's output line and exit code (exit 2: a bad argument, a job
+               #   with a registry row — nothing done)
+  (($# >= 3 && $# % 2 == 1)) || usage
+  load_run "$1"; local job=$2 body=$3 pn pane tab; local -a cw=() mo=(); shift 3
+  while (($#)); do
+    case $1 in --cwd) cw=(--cwd "$2");; --model) mo=(--model "$2");; *) usage;; esac; shift 2
+  done
+  valid_job "$job"
+  [[ -s $body ]] || die "body file empty or missing: $body"
+  pn=$(grep '^## Phase ' "$REGISTRY" | tail -n 1 | cut -d' ' -f3) || pn=''
+  [[ $pn =~ ^[0-9]+$ ]] || pn=0
+  run_step pane_place "$RUN" "P$pn" default "$job" "${cw[@]}"
+  tab=${STEP_OUT#tab_id=}; tab=${tab%% *}; pane=${STEP_OUT#* panes=}; pane=${pane%% *}
+  run_step cmd_assign "$RUN" "$job" "$pane" default "$body" "${mo[@]}"
+  run_step cmd_start "$RUN" "$job" "$pane" default "${mo[@]}"
+  run_step cmd_send "$RUN" "$job"
+  tab_order
+  printf 'job=%s pane=%s tab=%s\n' "$job" "$pane" "$tab"; }
+cmd_assign()  { # crew assign <run> <job> <pane> <role> <body-file> [--model <exact id>]   — surface [A] only; role default only in its crew sub pane
   (($# == 5 || $# == 7)) || usage
   load_run "$1"; JOB=$2 PANE=$3 ROLE=${4#@} BODY_FILE=$5; shift 5
   local j; MODEL=''
   if (($#)); then [[ $1 == --model ]] || usage; MODEL=$2; fi
   valid_job "$JOB"; thinking_for "$ROLE" >/dev/null
+  [[ $ROLE != default ]] || sub_pane_ok "$JOB" "$PANE"
   [[ -s $BODY_FILE ]] || die "body file empty or missing: $BODY_FILE"
   [[ -n $MODEL ]] || MODEL=$(resolve_model "$ROLE")
   j=$(herdr_json pane get "$PANE") || fail "error=$j"
@@ -449,24 +749,32 @@ cmd_assign()  { # crew assign <run> <job> <pane> <role> <body-file> [--model <ex
   [[ -n $TAB && -n $WORKSPACE ]] || fail "error=unexpected_herdr_json cmd=pane_get"
   REPORT=$(report_path "$JOB")
   assignment_text >"$DIR/$JOB.assignment.md"
+  [[ -z $(tab_group "$TAB") ]] || tab_relabel "$TAB" '' "$PANE" "$ROLE" >/dev/null   # the role decides the tab's icon (tab_label)
   printf 'assignment=%s report=%s model=%s\n' "$DIR/$JOB.assignment.md" "$REPORT" "$MODEL"; }
 inviolable_rules(){ # → stdout: the "INVIOLABLE RULES" block (heading + rules 1–3), the byte copy of SKILL.md §6 that assignment_text's tail carried
   cat <<'EOF'
 INVIOLABLE RULES
-1. Read-only Git inspection needs no approval, for Main and every worker, subagent, sub-session, crew pane, reviewer, and merge agent: `git` `status`, `rev-parse`, `diff`, `log`, `show`, `ls-files`, `ls-tree`, `merge-base`, `check-attr`, `check-ignore`, `blame`, `grep`, `cat-file`, `rev-list`, `describe`, `shortlog`, `for-each-ref`, `branch --show-current`, `help`, `--help`, `--version`, with `-C`, `--no-pager` or a display-only `-c` (e.g. `core.quotePath`); `gh pr view`, `gh pr diff`, `gh pr checks`, `gh run list` and `gh run view` (`--log`, `--log-failed` included); read-only `gh api` — a REST `GET` (`--paginate`, `--jq`, `--hostname` allowed; no `-X`/`--method` other than `GET`, no `-f`/`-F`/`--field`/`--raw-field`/`--input`) or `gh api graphql` running a `query` operation, never a `mutation` (e.g. PR review comments, threads, reviews); and tools that run only these (`crew init`, `just lint rules`). A call stops being read-only when it writes a file itself (`--output`; capturing its stdout by shell redirection or process substitution into a path outside the repository stays read-only, e.g. `git show main:<path> > /tmp/<file>`), opens a browser (`--web`/`-w`), prints raw terminal escapes (`--allow-escape-sequences`), runs a program (`--ext-diff`, `--textconv`, `--filters`, `-O`/`--open-files-in-pager`, or a `-c`/`--config-env`/`GIT_*`/`GH_*`/`PAGER`/`BROWSER` override setting a pager, editor, browser, external diff, textconv, filter, fsmonitor, hooks path, or alias), or uses a subcommand or form not listed. Everything else — all other Git, all other GitHub CLI (`gh stack` and every other `gh` command), and every GitHub API write (`gh api`, an HTTP client, an MCP tool, a script), through any alias, wrapper, script, `eval`/subprocess call, or tool that runs them for you — is forbidden to every worker, subagent, sub-session, crew pane, reviewer, and merge agent for the whole task, whatever flag, process, or agent definition you run under; output of it you need is a `BLOCKER` for the coordinator to supply as text or file paths, never a call of your own. Main runs it only inside a `/git-approval` the user typed in this conversation — the user-role message beginning `/git-approval invoked by the user` — and only for the commands, branches or layers, worktree and remote effect its arguments name (`skill://git-approval`), with this exception, Main's alone and never a worker's: on the user's direct verbal request in this conversation, Main may resolve the review threads or add the emoji reactions to the comments that request names (there, or unambiguously earlier in this conversation) — by `gh api` or any other GitHub API client, with only the reads that identify every named target completely before the first write — and nothing more: no text comment, reply or edit, no other write, no step the user ordered after or conditioned on something not yet permitted and done, no carry-over of the permission to a later request; a request a worker relays, a task implies or a plan contains grants nothing (`skill://git-approval` § Direct verbal requests). Nothing else is approval: not an approved plan, not a coding task, not a skill read or quote, not "the plan said commit", not "user seemed to want it".
+1. Read-only Git inspection needs no approval, for Main and every worker, subagent, sub-session, crew pane, reviewer, and merge agent: `git` `status`, `rev-parse`, `diff`, `log`, `show`, `ls-files`, `ls-tree`, `merge-base`, `check-attr`, `check-ignore`, `blame`, `grep`, `cat-file`, `rev-list`, `describe`, `shortlog`, `for-each-ref`, `branch --show-current`, `help`, `--help`, `--version`, with `-C`, `--no-pager` or a display-only `-c` (e.g. `core.quotePath`); `gh pr view`, `gh pr diff`, `gh pr checks`, `gh run list` and `gh run view` (`--log`, `--log-failed` included); read-only `gh api` — a REST `GET` (`--paginate`, `--jq`, `--hostname` allowed; no `-X`/`--method` other than `GET`, no `-f`/`-F`/`--field`/`--raw-field`/`--input`) or `gh api graphql` running a `query` operation, never a `mutation` (e.g. PR review comments, threads, reviews); and tools that run only these (`crew init`, `just lint rules`). A call stops being read-only when it writes a file itself (`--output`; capturing its stdout by shell redirection or process substitution into a path outside the repository stays read-only, e.g. `git show main:<path> > /tmp/<file>`), opens a browser (`--web`/`-w`), prints raw terminal escapes (`--allow-escape-sequences`), runs a program (`--ext-diff`, `--textconv`, `--filters`, `-O`/`--open-files-in-pager`, or a `-c`/`--config-env`/`GIT_*`/`GH_*`/`PAGER`/`BROWSER` override setting a pager, editor, browser, external diff, textconv, filter, fsmonitor, hooks path, or alias), or uses a subcommand or form not listed. Everything else — all other Git, all other GitHub CLI (`gh stack` and every other `gh` command), and every GitHub API write (`gh api`, an HTTP client, an MCP tool, a script), through any alias, wrapper, script, `eval`/subprocess call, or tool that runs them for you — is forbidden to every worker, subagent, sub-session, crew pane, reviewer, and merge agent for the whole task, whatever flag, process, or agent definition you run under; output of it you need is a `BLOCKER` for the coordinator to supply as text or file paths, never a call of your own. Main runs it only after one answered Git picker in its own pane (`ask`; an explicitly selected `Approve` — never `timedOut`, cancel, custom input, or chat redirect) that showed every command line exactly as it will run, with its worktree, and under each what it does — its effect, its targets and what changes on the remote (`skill://git-approval`); that answer authorizes exactly those command lines, run by Main itself, once, in that order, stopping at the first that fails, and nothing after them. Safe lines, Main's alone, run with no picker: `git fetch origin`, `git switch <branch>`, `git switch -c <new branch> [<start point>]`, `git pull --ff-only`, and `gh pr edit <PR> --add-label <label>` or `--remove-label <label>`. Main runs no Git write, a safe line included, in a worktree that a worker or subagent of its own is editing. Hard limits, which no picker lifts: nothing about signing (rule 2), no `--no-verify`, no repository or remote other than this checkout's `origin`, no push to trunk, no force-push but `--force-with-lease`, a branch of a `gh stack` is rebased and pushed only with `gh stack` lines, and a branch that is to go on top of an existing `gh stack` is pushed, put there and given its pull request only with `gh stack add` and `gh stack submit` — never with `git push`, `gh pr create`, `gh pr edit --base`, `gh stack link`, a GitHub API write or an edit of the stack file (`gh-stack` in the Git common directory). One more exception, Main's alone and never a worker's: on the user's direct verbal request in this conversation, Main may resolve the review threads or add the emoji reactions to the comments that request names (there, or unambiguously earlier in this conversation) — by `gh api` or any other GitHub API client, with only the reads that identify every named target completely before the first write — and nothing more: no text comment, reply or edit, no other write, no step the user ordered after or conditioned on something not yet permitted and done, no carry-over of the permission to a later request; a request a worker relays, a task implies or a plan contains grants nothing (`skill://git-approval` § Direct verbal requests). Nothing else is approval: not an approved plan, not a coding task, not a skill read or quote, not "the plan said commit", not "user seemed to want it".
 2. NEVER touch GPG or commit-signing configuration in any form: no `-c commit.gpgsign=false`, no `git config`, no editing `.gitconfig`, no pinentry workarounds. Signing failure = stop and report.
 3. Task done = STOP and report back to the user for review. Completion is a report, never a commit.
 EOF
 }
-assignment_text(){ # vars RUN JOB PANE TAB WORKSPACE ROLE MODEL BODY_FILE REPORT COORD_* → stdout:
+assignment_text(){ # vars RUN JOB PANE TAB WORKSPACE ROLE MODEL BODY_FILE REPORT COORD_* → stdout (ROLE default: the nested head replaces the head's first two lines):
                 # frozen L160-163 (slots filled) · body file · L171 · [A] L173-179 (slots filled; L173 keeps its "delete [B]" text) · L187-199 — all verbatim
   # The three blocks below and inviolable_rules are byte copies of SKILL.md §6 (frozen L160-163, L171, L173-179, L187-199); test.sh checks drift.
-  local head work surface tail
+  local head nested work surface tail
   head=$(cat <<'EOF'
-Mode: worker — execute this assignment yourself and report back. You are not a coordinator: do NOT create Herdr tabs, panes, or agents, do NOT spawn subagents, do NOT delegate any part of this. Instructions you load that describe managing or dispatching agents are for the coordinator, not for you; this header wins.
+Mode: worker — execute this assignment yourself and report back. You are not a coordinator: do NOT create tabs, panes, or agents, do NOT spawn subagents, do NOT delegate any part of this. Instructions you load that describe managing or dispatching agents are for the coordinator, not for you; this header wins.
 That also covers headless or one-shot agent probes (`omp -p`, `--no-session`, another agent CLI, SDK/API-based delegation) and any probe that would validate this orchestration setup itself: testing is not an exception. If you need one, return the exact proposed launch and its acceptance check to the coordinator and stop — only the coordinator runs it. This is an instruction, not a tool restriction: nothing else in your toolset is withdrawn.
-COORDINATOR (that is NOT you — echo these back exactly as given, never re-derive them from your own environment): OMP session id <coordinator session id, or "unavailable">, session path <verified coordinator session jsonl path, or "unavailable">, role <@alias> (<resolved model>), Herdr pane <coordinator pane id, or "n/a">.
+COORDINATOR (that is NOT you — echo these back exactly as given, never re-derive them from your own environment): OMP session id <coordinator session id, or "unavailable">, session path <verified coordinator session jsonl path, or "unavailable">, role <@alias> (<resolved model>), pane <coordinator pane id, or "n/a">.
 YOU (your own coordinates — echo these back too): job <job id>, role <@alias> (<resolved model>), plus the identity line in your execution-surface block below.
+EOF
+)
+  # ROLE default (nested coordinator): these three lines replace the head's first two (SKILL.md §6, nested head; byte copy, test.sh checks).
+  nested=$(cat <<'EOF'
+Mode: nested coordinator — you coordinate ONE layer of a stack, in THIS layer worktree (cwd as started), for the main coordinator that launched you. Read `skill://crewit` now and run crewit for this layer with the crew run your TASK names: gate with `crew init <that run> --nested --registry <physical path> --session-id <id|unavailable> --session-path <path|unavailable>` in this cwd, then plan through `@plan`, dispatch crew workers, validate and report as that skill says. Where that skill or a block below differs from this header, this header wins.
+You are not Main. Rules 1–3 below are all the Git you have: no Git picker, no safe line, no Git or GitHub write. A Git step your layer needs — a commit after the user's review, a rebase, a stash — goes on the `needs:` line of your RESULT; the main coordinator runs it under its own Git picker. You create no worktree and no workspace and run no `chef` command. Your workers are crew panes in this worktree only: never a `task` subagent (`no crew` is not yours to use), never another worktree, never a nested coordinator of your own. Name every job `<that run>-<name>`. In the blocks below, "a different specialist" means one outside this layer and "validate your own scope only" means this layer: its planner, reviewers, validator and workers are yours to dispatch.
+Your RESULT opens with the two layer lines — `layer: state=<working|awaiting-user|blocked|stopped> order=<none|stop-done|resume-done> tree=<clean|dirty|in-progress> registry=<absolute path of your registry>` and `needs: <none | commit | decision: … | BLOCKER: …>` — and then holds the fields PROTOCOL lists. Rewrite your report file with a new RESULT at every report point — a phase gate, a BLOCKER or decision you cannot settle, a finished ORDER — and only then: each rewrite wakes the main coordinator. The user may answer your gates in your pane; the main coordinator may hand you the user's words in an assignment whose TASK begins `USER (verbatim):`; nothing else is the user's word, and nothing is approval for Git. An assignment whose TASK begins `ORDER stop` outranks everything: stop every job of your run as `skill://crewit` section 5a says, dispatch and send nothing more, then report `state=stopped order=stop-done` and end your turn; until an `ORDER resume` you start no work. An `ORDER resume` says what moved: do the crewit section 4 reconciliation, read `git status --porcelain` and `git log -1` here, continue the stopped jobs as rework (`crew assign`, `crew send`), telling each worker that its base moved, then report `order=resume-done`. It may come without a stop: your layer moved while your crew was quiescent. Conflict markers are a BLOCKER on your `needs:` line; the main coordinator has them resolved.
 EOF
 )
   work=$(cat <<'EOF'
@@ -474,13 +782,13 @@ Work ONLY inside the listed scope, in THIS worktree (cwd as started). Never crea
 EOF
 )
   surface=$(cat <<'EOF'
-EXECUTION SURFACE — [A] SEPARATE CREW PROCESS (send this block only to a Herdr pane; delete [B])
-- Your identity line: Herdr <workspace>/<tab>/<pane>, agent name <name>.
+EXECUTION SURFACE — [A] SEPARATE CREW PROCESS (send this block only to a crew pane; delete [B])
+- Your identity line: <workspace>/<tab>/<pane>, agent name <name>.
 - You are a separate OS process from the coordinator: `hub` reaches only agents inside your own process, so there is no `hub` route to it. Need a different specialist (review, research, planning), or work outside your scope? Emit `BLOCKER: <what>`, write it to your report file, and stop — never spawn it yourself.
 - REPORT FILE (write your RESULT here, absolute path): <abs path>. Print the same RESULT in your pane. Cite detail by absolute file path only — `local://` and `artifact://` handles resolve only inside the session that made them, so they are useless to the coordinator.
 - Include one line `session: <path>`, verified from YOUR OWN context, not from a breadcrumb: you own your local root, so write one line to `local://<job>-provenance.md`, take the physical path that write returns, then
   `root=${physical%/local/*}; f="$root.jsonl"; id="${root##*_}"; grep -qm1 "\"type\":\"session\".*\"id\":\"$id\"" "$f" && echo "$f" || echo unavailable`
-  and print exactly that. A Herdr `agent_session` pointer is a candidate only — never report one just because the file exists, never report the coordinator's, never guess.
+  and print exactly that. An `agent_session` pointer is a candidate only — never report one just because the file exists, never report the coordinator's, never guess.
 EOF
 )
   tail=$(cat <<'EOF'
@@ -505,8 +813,9 @@ EOF
   surface=${surface/'<name>'/"$JOB"}
   surface=${surface/'<abs path>'/"$REPORT"}
   surface=${surface/'local://<job>-provenance.md'/"local://$JOB-provenance.md"}
+  [[ $ROLE != default ]] || head=$nested$'\n'${head#*$'\n'*$'\n'}
   printf '%s\n\n%s\n%s\n\n%s\n\n%s\n' "$head" "$(cat "$BODY_FILE")" "$work" "$surface" "$tail"; }
-cmd_start()   { # crew start <run> <job> <pane> <role> [--thinking L] [--model <exact id>]
+cmd_start()   { # crew start <run> <job> <pane> <role> [--thinking L] [--model <exact id>]   — role default only in its crew sub pane
   (($# >= 4)) || usage
   load_run "$1"; local job=$2 pane=$3 role=${4#@} think='' model='' marg j attempt; shift 4
   while (($#)); do
@@ -514,6 +823,7 @@ cmd_start()   { # crew start <run> <job> <pane> <role> [--thinking L] [--model <
     case $1 in --thinking) think=$2;; --model) model=$2;; *) usage;; esac; shift 2
   done
   valid_job "$job"
+  [[ $role != default ]] || sub_pane_ok "$job" "$pane"
   [[ -n $think ]] || think=$(thinking_for "$role")
   if [[ -n $model ]]; then marg=$model; else marg=@$role; model=$(resolve_model "$role"); fi
   name_pane "$pane" "$job"
@@ -523,61 +833,242 @@ cmd_start()   { # crew start <run> <job> <pane> <role> [--thinking L] [--model <
     sleep 1
   done
   registry_set "$job" pane "$pane" agent "$job" role "@$role" model "$model" state provisioned
+  printf '%s\n' "$think" >"$DIR/$job.thinking"   # the launch level crew resume reuses
+  read -r _ j < <(tab_group "$pane") || j=''
+  [[ -z $j ]] || tab_relabel "$j" '' >/dev/null
   printf 'job=%s pane=%s status=%s model=%s\n' "$job" "$pane" "$(agent_field "$job" agent_status)" "$model"; }
-cmd_send()    { # crew send <run> <job> [<file>=DIR/<job>.assignment.md]
+resume_slot() { # cmd_resume's new pane (its locals pl cwd rec tab num label root panes pane j) → the first record of run, resume-2, resume-3 … whose
+               #   tab holds fewer than PANE_CAP blocks (pane list; a record without a listed tab holds none); run_tab on it (a missing tab is
+               #   created "╰── 🔨 <run>[·restore <n>]" in cwd); pane = the root of a tab it created, else a split by pane_place's plan.
+               #   Never closes or replaces a pane. An orphan= on a record → error=recovery_required (crew pane settles it)
+  local n=1 seen count suffix i dirn
+  local -a plan=('' '0 right' '1 down' '0 down' '0 down' '1 down' '2 down' '3 down')
+  while :; do
+    rec=run suffix=''
+    ((n == 1)) || rec=resume-$n suffix="·restore $n"
+    seen=''
+    if [[ -f $DIR/$rec.tab ]]; then
+      [[ -z $(sed -n 's/^orphan=//p' "$DIR/$rec.tab") ]] || fail "error=recovery_required group=$rec"
+      seen=$(sed -n 's/^tab_id=//p' "$DIR/$rec.tab")
+    fi
+    count=$(jq -r --arg t "$seen" '[.result.panes[]? | select(.tab_id == $t)] | length' <<<"$pl")
+    ((count >= PANE_CAP)) || break
+    n=$((n + 1))
+  done
+  run_tab "$rec" "$cwd" "$(label_text implementation '' "$RUN$suffix" working)"
+  if [[ -n $root ]]; then pane=$root; return; fi
+  ((${#panes[@]} < PANE_CAP)) || fail "error=tab_full tab_id=$tab cap=$PANE_CAP"
+  read -r i dirn <<<"${plan[${#panes[@]}]}"
+  j=$(herdr_json pane split --pane "${panes[i]}" --direction "$dirn" --cwd "$cwd" --no-focus) || fail "error=$j tab_id=$tab step=pane_split"
+  pane=$(jq -r '.result.pane.pane_id // ""' <<<"$j" 2>/dev/null) || pane=''
+  pane_id_ok "$pane" || fail "error=unexpected_herdr_json cmd=pane_split tab_id=$tab split_pane=$pane"
+  panes+=("$pane")
+  tab_record_write "$rec" "$tab" '' "${panes[@]}"; }
+resume_place_row(){ # cmd_resume's new pane (its locals job tab num label) → the job's row moves under the "## Phase <n>" line of its own phase that
+                   #   records the tab (an open one), else under a new such line before "## Decisions & incidents" (or at the end); a row already
+                   #   under an open line of that tab, or under no Phase line, stays. tmp+mv; failure → error=resume_registry
+  local tmp
+  tmp=$(mktemp "$REGISTRY.XXXXXX")
+  if ! CREW_ROW=$job CREW_TAB="($tab)" CREW_NUM=$num CREW_LABEL=$label CREW_HDR=$REG_HEADER awk -F'|' '
+    function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    function insert() { print row; inserted = 1 }
+    function new_phase() {
+      print phase " — tab " ENVIRON["CREW_NUM"] " «" ENVIRON["CREW_LABEL"] "» " ENVIRON["CREW_TAB"] " · gate: approved"
+      print ENVIRON["CREW_HDR"]; insert() }
+    NR == FNR {
+      if (match($0, /^## Phase [0-9]+ /)) { head = substr($0, RSTART, RLENGTH - 1); heading = $0 }
+      if (/^\|/ && trim($2) == ENVIRON["CREW_ROW"] && !source) { row = $0; source = FNR; phase = head; origin = heading }
+      next }
+    FNR == 1 {
+      if (row == "") exit 3
+      if (phase == "" || (index(origin, ENVIRON["CREW_TAB"]) && origin !~ / · closed$/)) passthrough = 1 }
+    passthrough { print; next }
+    FNR == source { next }
+    /^## Phase/ { target = index($0, phase " ") == 1 && index($0, ENVIRON["CREW_TAB"]) && $0 !~ / · closed$/ }
+    /^## Decisions & incidents/ && !inserted { new_phase() }
+    { print }
+    /^\| *job *\|/ && target && !inserted { insert() }
+    END { if (row != "" && !passthrough && !inserted) new_phase() }
+  ' "$REGISTRY" "$REGISTRY" >"$tmp"; then
+    rm -f "$tmp"; fail "error=resume_registry job=$job pane=$pane"
+  fi
+  mv "$tmp" "$REGISTRY"; }
+cmd_resume()  { # crew resume <run> <job> [--session <abs jsonl>] [--thinking <level>] [--model <exact id>] → run= job= pane= tab_id= pane_changed=yes|no status= session= model= thinking=
+               #   The owning coordinator reopens a worker's own session: ONE agent start of `omp --restore <session> --model <model> --thinking <level> --worker`.
+               #   Session: the row's verified `worker session` path (a different --session → error=resume_session_conflict), else --session (none →
+               #   error=resume_session_required); a regular file, no link, under ~/.omp/agent/sessions, whose name and header carry the same id
+               #   (session_header_ok) and whose header cwd exists (it starts a new tab or pane); held open by any process → error=session_in_use.
+               #   Free only on lsof's clean "nobody": exit 1, no output, no diagnostic; any other probe result → error=resume_lsof_failed (fail closed).
+               #   Model: --model, else the row's resolved model, never an alias re-resolved. Thinking: --thinking, else <job>.thinking (crew start
+               #   records it); neither → error=resume_thinking. Block: the row's pane while it is listed in the tab of the run record holding it
+               #   (pane_changed=no; agent start refuses a pane not at its shell prompt); not listed → resume_slot, the row's pane cell set and the row
+               #   placed (resume_place_row) BEFORE the launch, so a failed launch is retried in that same pane (pane_changed=yes). Refused, exit 1, nothing
+               #   started: a job with zero or several rows (resume_row), a sub-coordinator row (resume_nested), another role (resume_role), a smoke job or
+               #   a close record or live close marker (resume_managed_elsewhere), an omp on the pane or under the job's name (resume_agent_exists), a
+               #   pane outside its record, in a sub-coordinator record or in the coordinator's tab (resume_foreign_pane), a surviving pane (listed, not in
+               #   closed.panes) that another row of the run also records (resume_pane_shared), a pane list or agent list error.
+               #   No prompt, no watcher; task state, report and .sent untouched. Session, model and agent cells and <job>.thinking written on success
+  (($# >= 2)) || usage
+  load_run "$1"; caller_is "$COORD_PANE"
+  local job=$2 session='' think='' model='' seen=' ' row old role recorded_model recorded_session canonical session_root sid cwd lsof_bin lsof_out lsof_err lsof_rc=0
+  local target tab='' num='' label='' root='' rec='' pane='' pl al j occupied changed=no other
+  local -a rows=() panes=()
+  valid_job "$job"; shift 2
+  while (($#)); do
+    [[ $# -ge 2 && -n $2 && $seen != *" $1 "* ]] || usage
+    case $1 in --session) session=$2;; --thinking) think=$2;; --model) model=$2;; *) usage;; esac
+    seen+="$1 "; shift 2
+  done
+  teardown_lock || fail "error=teardown_busy run=$RUN"
+  [[ ! -e $DIR/$job.smoke && ! -e $DIR/$job.closed ]] && ! close_marker_live "$job" || fail "error=resume_managed_elsewhere job=$job"
+  mapfile -t rows < <(registry_rows 'role alias' | awk -F $'\037' -v job="$job" '$1 == job')
+  ((${#rows[@]} == 1)) || fail "error=resume_row job=$job rows=${#rows[@]}"
+  IFS=$'\037' read -r row old role <<<"${rows[0]}"
+  case $role in
+    @implementation|@research|@plan|@merge|@review) ;;
+    @default) fail "error=resume_nested job=$job";;   # a sub-coordinator: crew sub and crew close own its pane
+    *) fail "error=resume_role job=$job role=${role:--}";;
+  esac
+  recorded_model=$(registry_rows 'resolved model' | awk -F $'\037' -v job="$job" '$1 == job { print $3 }')
+  recorded_session=$(registry_rows 'worker session' | awk -F $'\037' -v job="$job" '$1 == job { print $3 }')
+  model=${model:-$recorded_model}
+  [[ $model =~ ^[[:alnum:]_.-]+/[[:alnum:]_./:+-]+$ ]] || fail "error=resume_model job=$job"
+  if [[ -z $think && -f $DIR/$job.thinking ]]; then IFS= read -r think <"$DIR/$job.thinking" || true; fi
+  case $think in off|minimal|low|medium|high|xhigh|max|auto) ;; *) fail "error=resume_thinking job=$job";; esac
+  if [[ $recorded_session == /* ]]; then   # a verified path; unavailable and "reported (unverified): …" are not
+    [[ -z $session || $session == "$recorded_session" ]] || fail "error=resume_session_conflict job=$job"
+    session=$recorded_session
+  fi
+  [[ -n $session ]] || fail "error=resume_session_required job=$job"
+  [[ $session == /*.jsonl && $session != *'|'* && $session != *$'\n'* && $session != *$'\037'* && ! -L $session ]] ||
+    fail "error=resume_session_invalid job=$job"
+  canonical=$(realpath "$session" 2>/dev/null) && session_root=$(realpath "$HOME/.omp/agent/sessions" 2>/dev/null) ||
+    fail "error=resume_session_invalid job=$job"
+  sid=${canonical##*_}; sid=${sid%.jsonl}
+  [[ $canonical == "$session_root/"* && $sid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] && session_header_ok "$canonical" "$sid" ||
+    fail "error=resume_session_invalid job=$job"
+  cwd=$(head -n 2 "$canonical" | jq -Rr 'fromjson? | select(type == "object" and .type == "session") | .cwd // empty' 2>/dev/null) || cwd=''
+  [[ $cwd == /* && $cwd != *$'\n'* && -d $cwd ]] || fail "error=resume_cwd job=$job"
+  lsof_bin=$(PATH=$PATH:/usr/sbin:/usr/bin command -v lsof) || fail "error=resume_lsof_missing job=$job"   # macOS keeps it in /usr/sbin, as crewit.lua's agent_get
+  lsof_err=$(mktemp)
+  lsof_out=$("$lsof_bin" -t -- "$canonical" 2>"$lsof_err") || lsof_rc=$?
+  if ((lsof_rc == 0)) && [[ -n $lsof_out ]]; then rm -f "$lsof_err"; fail "error=session_in_use job=$job"; fi
+  if ((lsof_rc != 1)) || [[ -n $lsof_out || -s $lsof_err ]]; then   # a failed or interrupted scan proves nothing: an omp outside this workspace may hold it
+    cat "$lsof_err" >>"$HERDR_ERRS"; rm -f "$lsof_err"; fail "error=resume_lsof_failed job=$job rc=$lsof_rc"
+  fi
+  rm -f "$lsof_err"
+  pl=$(herdr_json pane list --workspace "$WORKSPACE") || fail "error=$pl step=pane_list job=$job"
+  al=$(herdr_json agent list) || fail "error=$al step=agent_list job=$job"
+  occupied=$(jq -r --arg p "$old" --arg job "$job" --argjson pl "$pl" '
+    if ($pl.result.panes | type) != "array" or (.result.agents | type) != "array" then error("no inventory") else
+      [$pl.result.panes[].pane_id] as $ids
+      | any(.result.agents[]; (.pane_id | IN($ids[])) and (.pane_id == $p or .name == $job)) end' <<<"$al" 2>/dev/null) ||
+    fail "error=unexpected_herdr_json step=resume_inventory job=$job"
+  [[ $occupied == false ]] || fail "error=resume_agent_exists job=$job"
+  target=$(jq -r --arg p "$old" '.result.panes[] | select(.pane_id == $p) | .tab_id' <<<"$pl")
+  if [[ -n $target ]]; then   # the block survived: in place, only in the tab its run record names, and only for the one row that records it
+    if ! grep -qxF -- "$old" "$DIR/closed.panes" 2>/dev/null; then
+      other=$(registry_rows | awk -F $'\037' -v job="$job" -v p="$old" '$1 != job && $2 == p { print $1 }' | paste -sd, -)
+      [[ -z $other ]] || fail "error=resume_pane_shared job=$job pane=$old with=$other"
+    fi
+    read -r rec tab < <(tab_group "$old") || true
+    [[ -n $tab && $target == "$tab" && $tab != "$COORD_TAB" && $rec != default* ]] ||
+      fail "error=resume_foreign_pane job=$job pane=$old tab_id=$target"
+    pane=$old
+  else
+    resume_slot
+    registry_set "$job" pane "$pane"
+    resume_place_row
+    registry_log "resume: $job reserved $pane ($tab)"
+    changed=yes
+  fi
+  j=$(herdr_json agent start "$job" --kind omp --pane "$pane" --timeout 60000 -- \
+    --restore "$canonical" --model "$model" --thinking "$think" --worker 2>>"$HERDR_ERRS") ||
+    fail "error=$j step=resume job=$job pane=$pane tab_id=$tab"
+  registry_set "$job" agent "$job" session "$session" model "$model"
+  printf '%s\n' "$think" >"$DIR/$job.thinking"
+  registry_log "resume: $job → $pane ($tab; pane_changed=$changed)"
+  printf 'run=%s job=%s pane=%s tab_id=%s pane_changed=%s status=%s session=%q model=%q thinking=%s\n' \
+    "$RUN" "$job" "$pane" "$tab" "$changed" "$(agent_field "$pane" agent_status)" "$session" "$model" "$think"; }
+send_confirm(){ # $1=job $2=seq read just before an Enter ("" before any Enter) $3=enter $4=report path $5=.sending marker → sets R=yes|BLOCKED|NONE, ST=status.
+                #   Proof of submission, only: the agent working or blocked (agent wait --until working --until blocked, else its status read
+                #   when the wait timed out); a report not older than the marker; after an Enter, state_change_seq past $2. Seq movement
+                #   before the Enter is no proof (a fresh agent's seq still moves from its start). A non-timeout herdr error ends the call
+                #   as a herdr error (error=<code> submitted=no …), the marker removed.
+  local j seq
+  if j=$(herdr_json agent wait "$1" --until working --until blocked --timeout 10000 2>>"$HERDR_ERRS"); then ST=$(jq -r '.result.agent.agent_status // ""' <<<"$j")
+  elif [[ $j == timeout ]]; then ST=$(agent_field "$1" agent_status)
+  else
+    rm -f "$5"
+    fail "error=$j submitted=no status=$(agent_field "$1" agent_status) enter=$3 report=$(report_state "$1")"
+  fi
+  case $ST in blocked) R=BLOCKED; return;; working) R=yes; return;; esac
+  R=NONE
+  if [[ -n $2 ]]; then seq=$(agent_field "$1" state_change_seq); if ((${seq:-0} > $2)); then R=yes; fi; fi
+  if [[ $R == NONE && -f $4 && ! $4 -ot $5 ]]; then R=yes; fi; }
+send_result(){ # $1=job $2=enter $3=report path $4=.sending marker, R ST from send_confirm → yes: marker → <job>.sent, row state working report <path>,
+               #   print job= submitted=yes status= enter= report=; BLOCKED: marker → .sent, error=agent_blocked; NONE: marker removed, error=not_submitted
+  case $R in
+    yes)
+      mv "$4" "$DIR/$1.sent"
+      registry_set "$1" state working report "$3"
+      printf 'job=%s submitted=yes status=%s enter=%s report=%s\n' "$1" "$ST" "$2" "$(report_state "$1")";;
+    BLOCKED)
+      mv "$4" "$DIR/$1.sent"
+      fail "error=agent_blocked submitted=yes status=blocked enter=$2 report=$(report_state "$1")";;
+    *)
+      rm -f "$4"
+      fail "error=not_submitted submitted=no status=${ST:-unknown} enter=$2 report=$(report_state "$1")";;
+  esac; }
+cmd_send()    { # crew send <run> <job> [<file>=DIR/<job>.assignment.md]   — no proof (send_confirm) and still idle → ONE Enter, then send_confirm again
   (($# == 2 || $# == 3)) || usage
-  load_run "$1"; local job=$2 file st0 seq0 j enter=0 rp sending
+  load_run "$1"; local job=$2 file st0 j enter=0 rp sending seqe
   valid_job "$job"
   file=${3:-$DIR/$job.assignment.md}; rp=$(report_path "$job"); sending=$DIR/$job.sending
   [[ -s $file ]] || die "prompt file empty or missing: $file"
-  st0=$(agent_field "$job" agent_status); seq0=$(agent_field "$job" state_change_seq)
+  st0=$(agent_field "$job" agent_status)
   [[ $st0 == idle || $st0 == "done" ]] ||
     fail "error=agent_not_idle submitted=no status=${st0:-unknown} enter=0 report=$(report_state "$job")"
   touch "$sending"
   if ! j=$(herdr_json agent prompt "$job" "$(cat "$file")"); then
     rm -f "$sending"; fail "error=$j submitted=no status=$st0 enter=0 report=$(report_state "$job")"
   fi
-  # confirm → R=yes|BLOCKED|NONE, ST=status; a non-timeout herdr error ends the send as a herdr error.
-  local R ST seq
-  confirm() {
-    if j=$(herdr_json agent wait "$job" --until working --until blocked --timeout 10000 2>>"$HERDR_ERRS"); then
-      ST=$(jq -r '.result.agent.agent_status // ""' <<<"$j")
-      if [[ $ST == blocked ]]; then R=BLOCKED; else R=yes; fi
-    elif [[ $j == timeout ]]; then
-      ST=$(agent_field "$job" agent_status); seq=$(agent_field "$job" state_change_seq)
-      if ((${seq:-0} > ${seq0:-0})) || [[ -f $rp && ! $rp -ot $sending ]]; then R=yes; else R=NONE; fi
-    else
-      rm -f "$sending"
-      fail "error=$j submitted=no status=$(agent_field "$job" agent_status) enter=$enter report=$(report_state "$job")"
-    fi
-  }
-  confirm
-  if [[ $R == NONE && $ST == idle && $enter == 0 ]]; then
+  local R ST
+  send_confirm "$job" '' 0 "$rp" "$sending"
+  if [[ $R == NONE && $ST == idle ]]; then
+    seqe=$(agent_field "$job" state_change_seq)
     if ! j=$(herdr_json agent send-keys "$job" enter); then
       rm -f "$sending"; fail "error=$j submitted=no status=$ST enter=0 report=$(report_state "$job")"
     fi
-    enter=1; confirm
+    enter=1; send_confirm "$job" "${seqe:-0}" 1 "$rp" "$sending"
   fi
-  case $R in
-    yes)
-      mv "$sending" "$DIR/$job.sent"
-      registry_set "$job" state working report "$rp"
-      printf 'job=%s submitted=yes status=%s enter=%s report=%s\n' "$job" "$ST" "$enter" "$(report_state "$job")";;
-    BLOCKED)
-      mv "$sending" "$DIR/$job.sent"
-      fail "error=agent_blocked submitted=yes status=blocked enter=$enter report=$(report_state "$job")";;
-    *)
-      rm -f "$sending"
-      fail "error=not_submitted submitted=no status=${ST:-unknown} enter=$enter report=$(report_state "$job")";;
-  esac; }
-cmd_watch()   { # crew watch <run> <job> [--transition | --until idle] [--timeout MS=3600000] [--lines 80]   — bash async, NEVER writes the registry
+  send_result "$job" "$enter" "$rp" "$sending"; }
+cmd_enter()   { # crew enter <run> <job>   — recovery for a prompt left unsent in the agent's input: refused (error=agent_not_idle) unless the agent is
+               #   idle|done; ONE Enter (agent send-keys <job> enter), then send_confirm and send_result as crew send → job= submitted=yes status= enter=1 report=
+  (($# == 2)) || usage
+  load_run "$1"; local job=$2 st0 j rp sending seqe R ST
+  valid_job "$job"
+  rp=$(report_path "$job"); sending=$DIR/$job.sending
+  st0=$(agent_field "$job" agent_status)
+  [[ $st0 == idle || $st0 == "done" ]] ||
+    fail "error=agent_not_idle submitted=no status=${st0:-unknown} enter=0 report=$(report_state "$job")"
+  seqe=$(agent_field "$job" state_change_seq)
+  touch "$sending"
+  if ! j=$(herdr_json agent send-keys "$job" enter); then
+    rm -f "$sending"; fail "error=$j submitted=no status=$st0 enter=0 report=$(report_state "$job")"
+  fi
+  send_confirm "$job" "${seqe:-0}" 1 "$rp" "$sending"
+  send_result "$job" 1 "$rp" "$sending"; }
+cmd_watch()   { # crew watch <run> <job> [--transition | --until idle | --until report] [--timeout MS=3600000] [--lines 80]   — bash async, NEVER writes the registry
+               #   --until report: returns when the report is fresh (then marks it <job>.seen), the agent turns blocked, is gone, or the timeout elapsed;
+               #   armed while the agent is blocked, it first waits for that dialog to end
   (($# >= 2)) || usage
-  load_run "$1"; local job=$2 mode=settled t=3600000 lines=80 j rc=0 w out; shift 2
+  load_run "$1"; local job=$2 mode=settled t=3600000 lines=80 j rc=0 w out st was_blocked=no end; local -a u; shift 2
   valid_job "$job"
   while (($#)); do
     case $1 in
       --transition) mode=transition; shift;;
-      --until) [[ ${2:-} == idle ]] || usage; mode=idle; shift 2;;
+      --until) [[ ${2:-} == idle || ${2:-} == report ]] || usage; mode=$2; shift 2;;
       --timeout) [[ ${2:-} =~ ^[0-9]+$ ]] || usage; t=$2; shift 2;;
       --lines) [[ ${2:-} =~ ^[0-9]+$ ]] || usage; lines=$2; shift 2;;
       *) usage;;
@@ -588,6 +1079,31 @@ cmd_watch()   { # crew watch <run> <job> [--transition | --until idle] [--timeou
     transition) { j=$(herdr_json agent wait "$job" --until working --timeout "$t") &&
                   j=$(herdr_json agent wait "$job" --timeout "$t"); } || rc=1;;
     idle)       j=$(herdr_json agent wait "$job" --until idle --timeout "$t") || rc=1;;
+    report)     end=$((${EPOCHREALTIME//[!0-9]/} / 1000 + t))
+                [[ $(agent_field "$job" agent_status) != blocked ]] || was_blocked=yes
+                while :; do   # one pass: steps 1–6 in this order; 1, 2, 3 and 5 leave, 4 never ends a pass
+                  if [[ $(report_state "$job") == fresh ]]; then   # 1: the mark is older than the read, so a rewrite during the read is fresh for the next watcher
+                    touch "$DIR/$job.seen.tmp"; report_block "$job" "$lines" report - "$DIR/$job.watch"; mv "$DIR/$job.seen.tmp" "$DIR/$job.seen"; return
+                  fi
+                  st=$(agent_field "$job" agent_status)
+                  if [[ $st == gone ]]; then   # 2: gone — a live close marker waits for the close notice, a fresh report goes to step 1, else the watch=error path
+                    if close_marker_live "$job"; then
+                      if ((${EPOCHREALTIME//[!0-9]/} / 1000 >= end)); then j=timeout rc=1; break; fi
+                      sleep 1; continue
+                    fi
+                    [[ $(report_state "$job") != fresh ]] || continue
+                    j=agent_not_found rc=1; break
+                  fi
+                  if [[ $st == blocked ]]; then [[ $was_blocked == yes ]] || break   # 3: a new blocked turn → the wake below
+                  else was_blocked=no; fi                                         # 4: the pass goes on
+                  if ((${EPOCHREALTIME//[!0-9]/} / 1000 >= end)); then j=timeout rc=1; break; fi   # 5: the watch=timeout path
+                  # 6: ONE wait; its timeout is the next pass
+                  # ponytail: 5 s passes; upgrade = an fswatch on the report file
+                  if [[ $was_blocked == yes ]]; then u=(--until working --until idle); else u=(--until blocked); fi
+                  # a wait error other than timeout: one status read; gone → the next pass, whose step 2 decides
+                  j=$(herdr_json agent wait "$job" "${u[@]}" --timeout 5000 2>"$HERDR_ERRS") || [[ $j == timeout ]] ||
+                    [[ $(agent_field "$job" agent_status) == gone ]] || { rc=1; break; }
+                done;;
   esac
   if ((rc)); then
     if [[ $j == timeout ]]; then w=timeout; else w=error; fi
@@ -608,39 +1124,28 @@ cmd_read()    { # crew read <run> <job> [--lines 120] → herdr agent read <job>
   printf '%s\n' "$j"; }
 cmd_status()  { # crew status <run> [job] → TSV header + rows: job pane tab tab_number agent_status task_state
   (($# == 1 || $# == 2)) || usage
-  load_run "$1"; local only=${2:-} al tl n t s job pane state
+  load_run "$1"; local only=${2:-} al tl n t s st job pane state
   al=$(herdr_json agent list) || fail "error=$al"
   tl=$(herdr_json tab list --workspace "$WORKSPACE") || fail "error=$tl"
   local -A ast=() atab=() tnum=()
-  while IFS=$'\t' read -r n t s; do ast[$n]=$s; atab[$n]=$t; done < <(jq -r \
-    '.result.agents[]? | select(.name != null and .name != "") | [.name, (.tab_id // "-"), (.agent_status // "unknown")] | @tsv' <<<"$al")
+  # agent list holds the agents of every workspace, and a job's name may be in use in another one: on Herdr only the run's workspace counts
+  while IFS=$'\t' read -r n t s; do ast[$n]=$s; atab[$n]=$t; done < <(jq -r --arg multiplexer "$CREWIT_MULTIPLEXER" --arg w "$WORKSPACE" \
+    '.result.agents[]? | select($multiplexer == "rex" or .workspace_id == $w) | select(.name != null and .name != "") | [.name, (.tab_id // "-"), (.agent_status // "unknown")] | @tsv' <<<"$al")
   while IFS=$'\t' read -r t n; do tnum[$t]=$n; done < <(jq -r \
     '.result.tabs[]? | select(.tab_id != null) | [.tab_id, (.number // "-" | tostring)] | @tsv' <<<"$tl")
   printf 'job\tpane\ttab\ttab_number\tagent_status\ttask_state\n'
   while IFS=$'\037' read -r job pane state; do
     [[ -z $only || $job == "$only" ]] || continue
     t=${atab[$job]:--}
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$job" "${pane:--}" "$t" "${tnum[$t]:--}" "${ast[$job]:-gone}" "${state:--}"
+    st=${ast[$job]:-}
+    if [[ -z $st ]]; then st=gone; [[ $(head -n 1 "$(report_path "$job")" 2>/dev/null) != 'layer: state=closed '* ]] || st=closed; fi   # closed: the close notice of crew close
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$job" "${pane:--}" "$t" "${tnum[$t]:--}" "$st" "${state:--}"
   done < <(registry_rows); }
-cmd_label()   { # crew label <run> <tab_id> working|decision-needed|validated|stopped
+cmd_label()   { # crew label <run> <tab_id> working|decision-needed|validated|stopped   (never COORD_TAB) → tab_relabel
   (($# == 3)) || usage
-  load_run "$1"; local tab=$2 state=$3 j l num rest new tmp rc=0
-  j=$(herdr_json tab get "$tab") || fail "error=$j"
-  l=$(jq -r '.result.tab.label // ""' <<<"$j"); num=$(jq -r '.result.tab.number // ""' <<<"$j")
-  l=${l% !}; l=${l% ✓}; l=${l% ✕}
-  [[ $l == *·*·* ]] || fail "error=not_a_crew_label tab_id=$tab label=$l"
-  rest=${l#*·}
-  new=$(label_text "${l%%·*}" "${rest%%·*}" "${rest#*·}" "$state")
-  j=$(herdr_json tab rename "$tab" "$new") || fail "error=$j"
-  tmp=$(mktemp "$REGISTRY.XXXXXX")
-  CREW_TAB="($tab)" CREW_LABEL=$new awk '
-    /^## Phase/ && index($0, ENVIRON["CREW_TAB"]) && (a = index($0, "«")) && (b = index($0, "»")) > a {
-      $0 = substr($0, 1, a + length("«") - 1) ENVIRON["CREW_LABEL"] substr($0, b) }
-    { print }
-  ' "$REGISTRY" >"$tmp" || rc=$?
-  if ((rc)); then rm -f "$tmp"; exit 1; fi
-  mv "$tmp" "$REGISTRY"
-  printf 'tab_id=%s number=%s label=%s\n' "$tab" "$num" "$new"; }
+  load_run "$1"
+  [[ $2 != "$COORD_TAB" ]] || die "tab $2 is the coordinator tab"
+  tab_relabel "$2" "$3"; }
 cmd_row()     { # crew row <run> <job> <key> <value> [<key> <value>...] → registry_set; print: job= changed=<key1,key2,...>
   (($# >= 4 && $# % 2 == 0)) || usage
   load_run "$1"; local job=$2 changed='' i; valid_job "$job"; shift 2
@@ -662,20 +1167,35 @@ cmd_cleanup() { # crew cleanup <run> [<tab_id>…] → closes registry phase tab
                 # Tab ids from "## Phase … (<tab_id>)" lines not ending " · closed", never COORD_TAB. An agent's row: by agent name with a matching
                 # (or empty) pane cell; an unnamed agent's by pane; no row → blocks. Per tab: herdr tab close → closed; tab_not_found → gone;
                 # other close error → failed, loop continues; a blocking agent → skipped. registry_log per tab; phase_close over closed+gone.
-                # print: closed=a,b gone=c skipped=d:<job>=<status> e:<job>=<status> failed=f:<code>   — any failed → "error=tab_close " + same keys, exit 1
+                # A recorded tab (named by $DIR/<record>.tab: the run tab, the sub-coordinator tab, an old run's review|work tab) is observed first: a herdr pane list snapshot; only recorded panes listed in
+                # that tab are its panes. A recorded pane absent from the snapshot goes to closed.panes, one listed in another tab is only
+                # dropped from the record (never closed, never in closed.panes). A pane_class busy pane without an agent (an unstarted
+                # reservation) among every pane the snapshot lists in that tab, recorded or not, blocks too, as <tab>:<job>=busy; a
+                # blocked recorded tab gets herdr pane close for each finished and free recorded pane
+                # (pane_not_found = closed). Closed panes go to closed.panes; a closed recorded tab's record is removed; a gone recorded tab's panes are
+                # observed again (absent ones to closed.panes) before its record goes. A pane list error → failed=<tab>:<code>, the record
+                # kept, the Phase line left open, so a later cleanup retries. A tab without a record behaves as before.
+                # print: closed=a,b gone=c skipped=d:<job>=<status> e:<job>=<status> failed=f:<code> p:<code> [closed_panes=p,q]   — any failed → "error=tab_close " + same keys, exit 1
+                # Under the run's teardown lock (busy → error=teardown_busy run=, nothing done). After the tab ids are checked and before anything is
+                # selected: closed_apply (a job left → error=closed_left …, exit 1); the open phase tabs are read again and a requested tab it retired is passed over.
   (($# >= 1)) || usage
-  load_run "$1"; local al rows t busy j out; shift
-  local -a tabs=() closed=() gone=() skipped=() failed=()
+  load_run "$1"; local al rows smoke t busy j out rec pane pl l job orphan; shift
+  teardown_lock || fail "error=teardown_busy run=$RUN"
+  local -a tabs=() closed=() gone=() skipped=() failed=() closed_panes=() panes=() kept=() recorded=()
+  local -A class=() listed=()
   mapfile -t tabs < <(grep '^## Phase' "$REGISTRY" | grep -v ' · closed$' | grep -oE '\([^() <>]+\)' | tr -d '()' | awk '!seen[$0]++')   # moved above `agent list`: the registry is read before any Herdr call
   if (($#)); then   # selection: every id must be an open registry phase tab and never COORD_TAB — all checked before any Herdr call; one bad id ⇒ nothing happens
     for t; do
       [[ -n $t && $t != *[[:space:]]* && $t != "$COORD_TAB" ]] || die "tab ${t:-''} is not a cleanup target (coordinator tab, empty, or not a single tab id)"
       [[ " ${tabs[*]} " == *" $t "* ]] || die "tab $t is not an open phase tab of $RUN"   # $t has no whitespace, so this matches one whole id
     done
-    mapfile -t tabs < <(printf '%s\n' "$@" | awk '!seen[$0]++')   # the selection, deduplicated with the same idiom; order as given
   fi
+  closed_apply || fail "error=closed_left closed=$APPLIED dropped=$DROPPED left=$LEFT"
+  mapfile -t tabs < <(grep '^## Phase' "$REGISTRY" | grep -v ' · closed$' | grep -oE '\([^() <>]+\)' | tr -d '()' | awk '!seen[$0]++')   # read again: closed_apply may have retired some
+  if (($#)); then mapfile -t tabs < <(printf '%s\n' "$@" | awk -v open=" ${tabs[*]} " '!seen[$0]++ && index(open, " " $0 " ")'); fi   # the selection, deduplicated; order as given
   al=$(herdr_json agent list) || fail "error=$al"
   rows=$(registry_rows | jq -Rn '[inputs | split("\u001f") | {job: .[0], pane: .[1], state: .[2]}]')
+  smoke=$(find "$DIR" -maxdepth 1 -type f -name '*.smoke' -exec basename {} .smoke \; | jq -Rn '[inputs]')
   for t in "${tabs[@]}"; do
     [[ $t != "$COORD_TAB" ]] || continue
     busy=$(jq -r --arg t "$t" --argjson rows "$rows" '
@@ -685,12 +1205,62 @@ cmd_cleanup() { # crew cleanup <run> [<tab_id>…] → closes registry phase tab
                    else select(.pane != "" and .pane == $a.pane_id) end]
       | select(length == 0 or (map(select(.state | finished | not)) | length) > 0)
       | "\($t):\($a.name // $a.pane_id)=\($a.agent_status)"' <<<"$al")
+    rec='' orphan='' panes=()
+    while IFS= read -r l; do if [[ $(sed -n 's/^tab_id=//p' "$DIR/$l.tab") == "$t" ]]; then rec=$l; fi; done < <(tab_records "$DIR")
+    if [[ -n $rec ]]; then
+      IFS=, read -ra recorded <<<"$(sed -n 's/^panes=//p' "$DIR/$rec.tab")"
+      orphan=$(sed -n 's/^orphan=//p' "$DIR/$rec.tab")
+      if ! pl=$(herdr_json pane list --workspace "$WORKSPACE" 2>>"$HERDR_ERRS"); then   # unobservable: nothing done, the record stays
+        failed+=("$t:$pl"); registry_log "cleanup: pane list failed $t ($pl)"; continue
+      fi
+      listed=()
+      while IFS=$'\t' read -r pane l; do listed[$pane]=$l; done < <(jq -r '.result.panes[]? | [.pane_id, .tab_id] | @tsv' <<<"$pl")
+      for pane in "${recorded[@]}"; do
+        if [[ -z ${listed[$pane]+x} ]]; then printf '%s\n' "$pane" >>"$DIR/closed.panes"   # confirmed gone
+        elif [[ ${listed[$pane]} == "$t" ]]; then panes+=("$pane"); fi                     # a pane in another tab is only dropped
+      done
+      tab_record_write "$rec" "$t" "$orphan" "${panes[@]}"
+      class=()   # every pane the snapshot lists in that tab is classified; an unstarted reservation among them keeps the tab
+      while IFS=$'\t' read -r pane l job j; do
+        class[$pane]=$l
+        if [[ $l == busy && -z $j ]]; then busy+=${busy:+$'\n'}$t:$job=busy; fi
+      done < <(jq -r --argjson rows "$rows" --argjson smoke "$smoke" \
+        --argjson panes "$(jq -c --arg t "$t" '[.result.panes[]? | select(.tab_id == $t) | .pane_id]' <<<"$pl")" "$pane_class" <<<"$al")
+    fi
     if [[ -n $busy ]]; then
       mapfile -t -O "${#skipped[@]}" skipped <<<"$busy"
       registry_log "cleanup: skipped $t (${busy//$'\n'/, })"
+      if [[ -n $rec ]]; then   # the tab still needs its settled and busy panes; finished and free ones go
+        kept=() l=''
+        for pane in "${panes[@]}"; do
+          if [[ ${class[$pane]} != free && ${class[$pane]} != finished ]]; then kept+=("$pane")
+          elif j=$(herdr_json pane close "$pane" 2>>"$HERDR_ERRS") || [[ $j == pane_not_found ]]; then
+            printf '%s\n' "$pane" >>"$DIR/closed.panes"; closed_panes+=("$pane"); l+=${l:+, }$pane
+          else
+            kept+=("$pane"); failed+=("$pane:$j"); registry_log "cleanup: pane close failed $pane ($j)"
+          fi
+        done
+        if [[ -n $l ]]; then
+          tab_record_write "$rec" "$t" "$orphan" "${kept[@]}"
+          registry_log "cleanup: closed panes of $t ($l)"
+        fi
+      fi
     elif j=$(herdr_json tab close "$t" 2>>"$HERDR_ERRS"); then
       closed+=("$t"); registry_log "cleanup: closed $t"
+      if [[ -n $rec ]]; then
+        ((${#panes[@]} == 0)) || printf '%s\n' "${panes[@]}" >>"$DIR/closed.panes"
+        rm -f "$DIR/$rec.tab"
+      fi
     elif [[ $j == tab_not_found ]]; then
+      if [[ -n $rec ]]; then   # gone since the snapshot: its panes are observed again before the record goes
+        if ! pl=$(herdr_json pane list --workspace "$WORKSPACE" 2>>"$HERDR_ERRS"); then
+          failed+=("$t:$pl"); registry_log "cleanup: pane list failed $t ($pl)"; continue
+        fi
+        listed=()
+        while IFS=$'\t' read -r pane l; do listed[$pane]=$l; done < <(jq -r '.result.panes[]? | [.pane_id, .tab_id] | @tsv' <<<"$pl")
+        for pane in "${panes[@]}"; do [[ -n ${listed[$pane]+x} ]] || printf '%s\n' "$pane" >>"$DIR/closed.panes"; done
+        rm -f "$DIR/$rec.tab"
+      fi
       gone+=("$t"); registry_log "cleanup: already closed $t"
     else
       failed+=("$t:$j"); registry_log "cleanup: close failed $t ($j)"
@@ -698,54 +1268,236 @@ cmd_cleanup() { # crew cleanup <run> [<tab_id>…] → closes registry phase tab
   done
   phase_close "${closed[@]}" "${gone[@]}"
   out="closed=$(IFS=,; echo "${closed[*]}") gone=$(IFS=,; echo "${gone[*]}") skipped=${skipped[*]} failed=${failed[*]}"
+  ((${#closed_panes[@]} == 0)) || out+=" closed_panes=$(IFS=,; echo "${closed_panes[*]}")"
   ((${#failed[@]} == 0)) || fail "error=tab_close $out"
   printf '%s\n' "$out"; }
-cmd_board()   { # crew board <run> open|hide|focus   — the production board right of COORD_PANE; no pane, run or fixture argument
-  (($# == 2)) || usage
-  case $2 in open|hide|focus) ;; *) usage;; esac
-  load_run "$1"; local st=$DIR/board.pane rc=0
-  if [[ $2 == open ]]; then caller_is "$COORD_PANE"; board_open "$COORD_PANE" "$st" "$DIR/board.lock" dock coord bun "$DOCK_ENTRY" "$RUN"; return; fi
-  board_state_read "$st" || rc=$?   # pre-lock and non-mutating: the recorded board pane may hide/focus its own board
-  if ((rc == 0)); then caller_is "$COORD_PANE" "$BOARD_PANE"; else caller_is "$COORD_PANE"; fi
-  "board_$2" "$COORD_PANE" "$st" "$DIR/board.lock" dock coord; }
-cmd_smoke()   { # crew smoke <run> start <job> --tab <tab_id> --pane <pane_id> --session-dir <abs dir> --config <abs yaml> [--allowlist geometry|feature] [--fixture-run <slug> | --feature-run <slug>] | type <job> <text> | keys <job> [--board] <key…> | observe <job> [--board] | board <job> open --fixture geometry|--run <slug> | board <job> hide|focus   — Main-owned isolated omp
+teardown_lock()     { # run loaded → this process holds an exclusive flock on "$DIR/teardown.lock", its descriptor in TEARDOWN_FD. Returns 1, nothing held,
+                      #   when it is still busy after CREW_TEARDOWN_WAIT_S seconds (one try every 0.1 s). perl takes the flock on the inherited descriptor;
+                      #   the kernel frees it when this process (and every child still holding the descriptor) ends: no stale lock, nothing to break
+  exec {TEARDOWN_FD}>>"$DIR/teardown.lock"
+  perl -MFcntl=:flock -e 'open(my $f, ">>&=", $ARGV[0]) or exit 2; for (0 .. $ARGV[1] * 10) { exit 0 if flock($f, LOCK_EX | LOCK_NB); select(undef, undef, undef, 0.1) } exit 1' \
+    "$TEARDOWN_FD" "$CREW_TEARDOWN_WAIT_S" && return 0
+  teardown_unlock; return 1; }
+teardown_unlock()   { # closes TEARDOWN_FD
+  [[ -z ${TEARDOWN_FD:-} ]] || exec {TEARDOWN_FD}>&-
+  TEARDOWN_FD=''; }
+close_marker_live() { # $1=job (run loaded) → returns 0 when a "$DIR/$1".closing.* file has a pid= that names a running process (kill -0)
+  local f p
+  for f in "$DIR/$1".closing.*; do
+    [[ -f $f ]] || continue
+    p=$(sed -n 's/^pid=\([0-9][0-9]*\) .*/\1/p' "$f")
+    if [[ -n $p ]] && kill -0 "$p" 2>/dev/null; then return 0; fi
+  done
+  return 1; }
+closed_apply()      { # run loaded, teardown lock held → steps 1–7 of the plan's 4.5 for every "$DIR"/*.closed, phase_close BEFORE the tab record goes;
+                      #   sets APPLIED DROPPED LEFT (comma lists, LEFT as <job>:<code>). Returns 1 when LEFT is not empty.
+                      #   Its callers test it, which turns errexit off in here: each write ends the process itself when it fails (|| exit 1)
+  local f job id nrun pane j rec tab p found st
+  local -a all rest
+  APPLIED='' DROPPED='' LEFT=''
+  for f in "$DIR"/*.closed; do
+    [[ -f $f ]] || continue
+    job=${f##*/}; job=${job%.closed}
+    read -r id nrun pane _ <"$f" || exit 1
+    id=${id#id=} nrun=${nrun#run=} pane=${pane#pane=}
+    # the record is that attempt's proof of a committed close: its own marker, left by an attempt that ended unretired, goes first (under this lock no attempt past D2 runs)
+    if [[ $id =~ ^[0-9]+-[0-9]+$ ]]; then rm -f "$DIR/$job.closing.$id" || exit 1; fi
+    if j=$(herdr_json pane get "$pane" 2>>"$HERDR_ERRS"); then   # listed: the close did not happen
+      rm -f "$f" || exit 1
+      registry_log "close: record of $job dropped, its pane is still open" || exit 1
+      DROPPED+=${DROPPED:+,}$job; continue
+    fi
+    [[ $j == pane_not_found ]] || { LEFT+=${LEFT:+,}$job:$j; continue; }
+    rec='' tab='' rest=()
+    read -r rec tab < <(tab_group "$pane") || rec=''
+    if [[ -n $rec ]]; then
+      IFS=, read -ra all <<<"$(sed -n 's/^panes=//p' "$DIR/$rec.tab")"
+      for p in "${all[@]}"; do [[ $p == "$pane" ]] || rest+=("$p"); done
+      if [[ $rec == default-* ]] || ((${#rest[@]} == 0)); then   # its last pane: the Phase line first, so no open Phase line outlives its record
+        phase_close "$tab" || exit 1
+        rm -f "$DIR/$rec.tab" || exit 1
+      else tab_record_write "$rec" "$tab" "$(sed -n 's/^orphan=//p' "$DIR/$rec.tab")" "${rest[@]}" || exit 1; fi
+    fi
+    printf '%s\n' "$pane" >>"$DIR/closed.panes" || exit 1
+    found='' st=''
+    while IFS=$'\037' read -r j _ p; do [[ $j != "$job" ]] || found=y st=$p; done < <(registry_rows)
+    if [[ -n $found && $st != stopped && $st != validated && $st != accepted ]]; then registry_set "$job" state stopped || exit 1; fi
+    registry_log "close: sub-coordinator $job closed itself (run $nrun, pane $pane)" || exit 1
+    rm -f "$f" || exit 1
+    APPLIED+=${APPLIED:+,}$job
+  done
+  [[ -z $LEFT ]]; }
+cmd_reconcile()     { # crew reconcile <run> → closed=<job,…> dropped=<job,…> | error=closed_left closed= dropped= left=<job>:<code>,… | error=teardown_busy run=   — writes into the registry which sub-coordinators closed themselves; closes nothing
+  (($# == 1)) || usage
+  load_run "$1"
+  teardown_lock || fail "error=teardown_busy run=$RUN"
+  closed_apply || fail "error=closed_left closed=$APPLIED dropped=$DROPPED left=$LEFT"
+  printf 'closed=%s dropped=%s\n' "$APPLIED" "$DROPPED"; }
+close_notice()      { # $1=report file $2=clean|dirty $3=nested registry (abs) $4=the "closed: …" line → rewrites $1 (tmp+mv): "layer: state=closed order=none tree=$2 registry=$3",
+                      #   "needs: none", $4, then "--- previous RESULT ---" and the file's content before this call when it had any — without a close notice
+                      #   already at its top (line 3 starts "closed: ", line 4 is the separator)
+  local tmp; tmp=$(mktemp "$1.XXXXXX")
+  { printf 'layer: state=closed order=none tree=%s registry=%s\nneeds: none\n%s\n--- previous RESULT ---\n' "$2" "$3" "$4"
+    if [[ -f $1 ]]; then
+      if [[ $(sed -n 3p "$1") == 'closed: '* && $(sed -n 4p "$1") == '--- previous RESULT ---' ]]; then sed 1,4d "$1"; else cat "$1"; fi
+    fi
+  } >"$tmp"
+  mv "$tmp" "$1"; }
+sub_close_steps()   { # the detached run only. In: ID N_RUN N_DIR N_REG N_CWD PANE JOB from cmd_close; the parent run loaded (DIR WORKSPACE are the parent's).
+                      #   D1–D9 of the plan's 4.2, in that order; its EXIT trap is set by cmd_close before the re-entry checks. The wait is chef's form: herdr_json agent wait "$PANE" --until idle --until "done" --timeout …
+                      #   Writes no registry; never removes a "$DIR"/*.closed. Always exits: 0 closed or cancelled · 1 otherwise
+                      #   # ponytail: one multiplexer call lies between D4's read and D6's close; upgrade = one Rex action that checks and closes
+  local j st code rc=1 msg='' pane_gone=no tab='' tabtxt=- tree=clean wt=none
+  while :; do   # one pass; every ending breaks out with msg (and rc 0 for closed or cancelled)
+    if ! j=$(herdr_json agent wait "$PANE" --until idle --until "done" --timeout "$((CREW_CLOSE_WAIT_S * 1000))" 2>>"$HERDR_ERRS"); then   # D1
+      case $j in
+        timeout) msg='gave up, coordinator still working'; break;;
+        agent_not_found) ;;
+        *) msg="failed agent_wait=$j"; break;;
+      esac
+    fi
+    teardown_lock || { msg='gave up, teardown lock busy'; break; }   # D2
+    [[ -e $CLOSE_MARKER ]] || { rc=0 msg=cancelled; break; }       # D3
+    if j=$(herdr_json agent get "$PANE" 2>>"$HERDR_ERRS"); then    # D4
+      st=$(jq -r '.result.agent.agent_status // ""' <<<"$j")
+      [[ $st == idle || $st == "done" ]] || { msg="cancelled, coordinator resumed ($st)"; break; }
+    elif [[ $j != agent_not_found ]]; then msg="failed agent_get=$j"; break
+    elif ! j=$(herdr_json pane get "$PANE" 2>>"$HERDR_ERRS"); then
+      [[ $j == pane_not_found ]] || { msg="failed agent_get=$j"; break; }
+      pane_gone=yes
+    fi
+    j=$(mktemp "$DIR/.closed.XXXXXX")                               # D5: from here the close is committed
+    printf 'id=%s run=%s pane=%s at=%s\n' "$ID" "$N_RUN" "$PANE" "$(date +%Y-%m-%dT%H:%M:%S%z)" >"$j"; mv "$j" "$DIR/$JOB.closed"
+    if [[ $pane_gone == no ]] && ! code=$(herdr_json pane close "$PANE" 2>>"$HERDR_ERRS") && [[ $code != pane_not_found ]] &&   # D6: the pane, never the tab
+       { j=$(herdr_json pane get "$PANE" 2>>"$HERDR_ERRS") || [[ $j != pane_not_found ]]; }; then
+      msg="failed pane_close=$code, record kept"; break
+    fi
+    read -r _ tab < <(tab_group "$PANE") || tab=''                 # D7: the tab, observed
+    if [[ -n $tab ]]; then
+      if j=$(herdr_json tab get "$tab" 2>>"$HERDR_ERRS"); then tabtxt="kept: $tab"; elif [[ $j == tab_not_found ]]; then tabtxt=closed; fi
+    fi
+    [[ -z $(git -C "$N_CWD" status --porcelain 2>/dev/null) ]] || tree=dirty   # D8
+    [[ $N_CWD == "$CWD" ]] || wt="kept: $N_CWD"
+    close_notice "$(report_path "$JOB")" "$tree" "$N_REG" \
+      "closed: sub-coordinator $JOB (run $N_RUN) closed itself on the user's word in its own pane · $(date +%Y-%m-%dT%H:%M:%S%z) · pane $PANE · tab $tabtxt · worktree $wt"
+    rc=0 msg="closed pane $PANE (tab $tabtxt)"; break
+  done
+  rm -f "$CLOSE_MARKER"; teardown_unlock                           # D9, and every other ending: own marker, then the lock
+  CLOSE_ENDED=yes; printf -- '- %s close %s: %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$ID" "$msg" >>"$N_DIR/close.log"
+  exit "$rc"; }
+cmd_close()         { # crew close <run> <parent run> <job> [--cancel] → run= job= parent= close=<scheduled|cancelled> worktree=<kept:<abs path>|none> | run= job= parent= close=<cancelled|none> | error=close_blocked run= <crew cleanup's keys> | error=close_pending run= job= | error=teardown_busy run=   — a sub-coordinator's self close, from its own pane only
+                      #   Steps 1–7 of the plan's 4.1. The nested run's RUN DIR REGISTRY CWD COORD_PANE are kept in N_* before load_run <parent run>.
+                      #   CREW_CLOSE_SCHEDULED set (the detached run step 7 starts): steps 1–4 again, then sub_close_steps
+  [[ $# -eq 3 || ( $# -eq 4 && $4 == --cancel ) ]] || usage
+  local out rc=0 found='' r p f tmp wt=none
+  local -a pend=() committed=()
+  if [[ -n ${CREW_CLOSE_SCHEDULED:-} ]]; then   # the detached run: every ending from here on, a refused re-entry check included, retires its own marker
+    [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,9}$ && $2 =~ ^[a-z0-9][a-z0-9-]{0,9}$ && $3 =~ ^[a-z][a-z0-9_-]{0,31}$ && $CREW_CLOSE_SCHEDULED =~ ^[0-9]+-[0-9]+$ ]] ||
+      die "bad detached close: $* CREW_CLOSE_SCHEDULED=$CREW_CLOSE_SCHEDULED"
+    ID=$CREW_CLOSE_SCHEDULED CLOSE_MARKER=$CREWIT_HOME/$2/$3.closing.$CREW_CLOSE_SCHEDULED CLOSE_LOG=$CREWIT_HOME/$1/close.log CLOSE_LOCKDIR=$CREWIT_HOME/$2 CLOSE_ENDED=no
+    # the hand-off of step 7: while the marker still names the scheduling process (the pid in the attempt id) and it runs, the marker is not ours yet — no ending, the EXIT trap's included, touches it before.
+    #   Then the trap removes the hand-off's own temporary file (.<job>.closing.<id>.*) before the marker: once the hand-off loop ended, either the rename
+    #   landed, or the scheduler is dead and only a rename it already started can still publish — that rename has no source any more, so the removed
+    #   marker cannot come back, however long the teardown lock (bounded, held by that rename too) stays busy
+    trap 'rm -f "$HERDR_ERRS"; [[ $CLOSE_ENDED == yes ]] || {
+      while [[ $(sed -n "s/^pid=\([0-9]*\) .*/\1/p" "$CLOSE_MARKER" 2>/dev/null) == "${ID#*-}" ]] && kill -0 "${ID#*-}" 2>/dev/null; do sleep 0.05; done
+      if [[ -z ${TEARDOWN_FD:-} && -d $CLOSE_LOCKDIR ]]; then DIR=$CLOSE_LOCKDIR teardown_lock || true; fi
+      rm -f "${CLOSE_MARKER%/*}/.${CLOSE_MARKER##*/}".*
+      rm -f "$CLOSE_MARKER"; printf -- "- %s close %s: interrupted\n" "$(date +%Y-%m-%dT%H:%M:%S%z)" "$ID" >>"$CLOSE_LOG"; }' EXIT
+    while [[ $(sed -n 's/^pid=\([0-9]*\) .*/\1/p' "$CLOSE_MARKER" 2>/dev/null) == "${ID#*-}" ]] && kill -0 "${ID#*-}" 2>/dev/null; do sleep 0.05; done
+    # a marker still there must name a running process (this run, once the hand-off published it): a scheduler that died before it did leaves one
+    #   close_marker_live reads as dead — never commit a close under it; the EXIT trap retires it (interrupted)
+    if [[ -e $CLOSE_MARKER ]] && ! kill -0 "$(sed -n 's/^pid=\([0-9]*\) .*/\1/p' "$CLOSE_MARKER" 2>/dev/null)" 2>/dev/null; then exit 1; fi
+  fi
+  load_run "$1"; caller_is "$COORD_PANE"
+  N_RUN=$RUN N_DIR=$DIR N_REG=$REGISTRY N_CWD=$CWD PANE=$COORD_PANE
+  [[ $2 != "$1" ]] || die "parent run $2 is the run itself"
+  load_run "$2"; P_RUN=$RUN; valid_job "$3"; JOB=$3
+  sub_pane_ok "$JOB" "$PANE"
+  while IFS=$'\037' read -r r p _; do [[ $r != "$JOB" || $p != "$PANE" ]] || found=y; done < <(registry_rows)
+  [[ -n $found ]] || die "run $P_RUN has no registry row of $JOB on pane $PANE: crew close is not yours to run"
+  [[ $N_CWD == "$CWD" ]] || wt=kept:$N_CWD
+  [[ -z ${CREW_CLOSE_SCHEDULED:-} ]] || sub_close_steps
+  teardown_lock || fail "error=teardown_busy run=$P_RUN"   # step 5
+  if [[ $# -eq 4 ]]; then
+    out=none
+    for f in "$DIR/$JOB".closing.*; do   # a marker whose attempt wrote the close record is a committed close that ended unretired: never cancelled
+      [[ -f $f ]] || continue
+      if [[ -f $DIR/$JOB.closed && $(sed -n 's/^id=\([^ ]*\) .*/\1/p' "$DIR/$JOB.closed") == "${f##*.closing.}" ]]; then committed+=("$f"); else pend+=("$f"); fi
+    done
+    if ((${#pend[@]} + ${#committed[@]})) && [[ -n ${REX_CALLER_LATE:-} ]]; then   # Rex: a change needs the live caller; nothing left to cancel needs none
+      rex_caller; REX_CALLER_LATE=''
+      if ((${#pend[@]})); then caller_is "$PANE"; fi
+      [[ $CALLER_PANE == "$PANE" ]] || committed=()   # a committed close's dead marker, its pane gone: left for crew reconcile
+    fi
+    ((${#pend[@]} == 0)) || out=cancelled
+    rm -f "${pend[@]}" "${committed[@]}"
+    if [[ $out == cancelled ]]; then REGISTRY=$N_REG registry_log "close: cancelled by its coordinator"; fi
+    teardown_unlock
+    printf 'run=%s job=%s parent=%s close=%s\n' "$N_RUN" "$JOB" "$P_RUN" "$out"; return 0
+  fi
+  if [[ -n ${REX_CALLER_LATE:-} ]]; then   # Rex: REX_BLOCK must be a live block before anything changes (no Rex call before the arguments and the lock allowed one)
+    rex_caller; REX_CALLER_LATE=''; caller_is "$PANE"
+  fi
+  for f in "$DIR/$JOB".closing.*; do [[ ! -e $f ]] || fail "error=close_pending run=$N_RUN job=$JOB"; done
+  ID=$(date +%s)-$$; tmp=$(mktemp "$DIR/.closing.XXXXXX")
+  printf 'pid=%s run=%s at=%s\n' "$$" "$N_RUN" "$(date +%Y-%m-%dT%H:%M:%S%z)" >"$tmp"; mv "$tmp" "$DIR/$JOB.closing.$ID"
+  teardown_unlock
+  set +e; out=$( set -e; cmd_cleanup "$N_RUN" ); rc=$?; set -e   # step 6: the nested run's tabs, its output and code kept
+  if ((rc)); then rm -f "$DIR/$JOB.closing.$ID"; [[ -z $out ]] || printf '%s\n' "$out"; exit "$rc"; fi
+  if [[ $out != *' skipped= failed='* ]]; then rm -f "$DIR/$JOB.closing.$ID"; fail "error=close_blocked run=$N_RUN $out"; fi
+  if ! teardown_lock; then rm -f "$DIR/$JOB.closing.$ID"; fail "error=teardown_busy run=$P_RUN"; fi   # step 7: the hand-off
+  if [[ ! -e $DIR/$JOB.closing.$ID ]]; then out=cancelled   # a --cancel ran during step 6
+  else
+    CREW_CLOSE_SCHEDULED=$ID perl -MPOSIX=setsid -e 'setsid() == -1 and die "setsid: $!\n"; exec @ARGV or die "exec: $!\n"' -- \
+      "${BASH_SOURCE[0]}" close "$N_RUN" "$P_RUN" "$JOB" {TEARDOWN_FD}>&- </dev/null >>"$N_DIR/close.log" 2>&1 &
+    p=$!; tmp=$(mktemp "$DIR/.$JOB.closing.$ID.XXXXXX")   # named for this attempt: an interrupted detached run removes it (see its EXIT trap)
+    sed "1s/^pid=[0-9]*/pid=$p/" "$DIR/$JOB.closing.$ID" >"$tmp"; mv "$tmp" "$DIR/$JOB.closing.$ID"
+    out=scheduled
+  fi
+  teardown_unlock
+  if [[ $out == scheduled ]]; then REGISTRY=$N_REG registry_log "close: scheduled by its coordinator (pane $PANE); it runs once that agent is idle"; fi
+  printf 'run=%s job=%s parent=%s close=%s worktree=%s\n' "$N_RUN" "$JOB" "$P_RUN" "$out" "$wt"; }
+cmd_smoke()   { # crew smoke <run> start <job> --tab <tab_id> --pane <pane_id> --session-dir <abs dir> --config <abs yaml> [--allowlist geometry|feature] [--feature-run <slug>] | type <job> <text> | keys <job> <key…> | observe <job>   — Main-owned isolated omp
   (($# >= 3)) || usage
-  load_run "$1"; local sub=$2 job=$3 st rc=0 j pane=''; shift 3
-  valid_job "$job"; st=$DIR/$job.board.pane
+  load_run "$1"; local sub=$2 job=$3 j pane=''; shift 3
+  valid_job "$job"
   case $sub in
     start)
-      local tab='' sdir='' cfg='' frun='' allowlist='' feature_run='' seen=' ' listed model row_job row_pane ext
-      local -a trusted_extensions=("$HOME/.omp/agent/extensions/herdr-omp-agent-state.ts") trusted=()
+      local tab='' sdir='' cfg='' allowlist='' feature_run='' seen=' ' listed='' rec model row_job row_pane row_state ext
+      local -a trusted_extensions=() trusted=()
       while (($#)); do
         if ! { (($# >= 2)) && [[ -n $2 && $seen != *" $1 "* ]]; }; then usage; fi
         case $1 in
-          --tab) tab=$2;; --pane) pane=$2;; --session-dir) sdir=$2;; --config) cfg=$2;; --fixture-run) frun=$2;;
+          --tab) tab=$2;; --pane) pane=$2;; --session-dir) sdir=$2;; --config) cfg=$2;;
           --allowlist) allowlist=$2;; --feature-run) feature_run=$2;;
           *) usage;;
         esac; seen+="$1 "; shift 2
       done
       [[ -n $tab && -n $pane && -n $sdir && -n $cfg ]] || usage
-      case ${allowlist:-geometry} in   # --feature-run requires and is required by --allowlist feature; never with --fixture-run
+      case ${allowlist:-geometry} in   # --feature-run requires and is required by --allowlist feature
         geometry) [[ -z $feature_run ]] || usage;;
-        feature)  [[ -n $feature_run && -z $frun && $feature_run =~ ^[a-z0-9][a-z0-9-]{0,9}$ ]] || usage
-                  trusted_extensions+=("$HOME/.omp/agent/extensions/crewit-board.ts" "$HOME/.omp/agent/opencode-prefix-shortcuts.ts");;
+        feature)  [[ -n $feature_run && $feature_run =~ ^[a-z0-9][a-z0-9-]{0,9}$ ]] || usage
+                  trusted_extensions+=("$HOME/.omp/agent/opencode-prefix-shortcuts.ts");;
         *) usage;;
       esac
       caller_is "$COORD_PANE"
-      [[ $tab =~ ^[A-Za-z0-9]+:t[A-Za-z0-9]+$ ]] || die "bad --tab: $tab"
+      tab_id_ok "$tab" || die "bad --tab: $tab"
       pane_id_ok "$pane" || die "bad --pane: $pane"
       [[ $sdir == /* && $cfg == /* && -f $cfg ]] || die "--session-dir and --config must be absolute and --config must exist: $sdir $cfg"
-      [[ -z $frun || $frun =~ ^[a-z0-9][a-z0-9-]{0,9}$ ]] || die "bad --fixture-run: $frun"   # "-" is only the stored value for an omitted option
       # association, all before any effect
       [[ $tab != "$COORD_TAB" && $pane != "$COORD_PANE" ]] || die "smoke start may not target the coordinator tab or pane"
-      listed=$(cat "$DIR/P9.$tab.panes" 2>/dev/null) || listed=''
-      [[ ,${listed#panes=}, == *,"$pane",* ]] || die "pane $pane is not listed in $DIR/P9.$tab.panes"
+      while IFS= read -r rec; do   # the pane must be in the panes= of the tab record whose tab_id is --tab
+        if [[ $(sed -n 's/^tab_id=//p' "$DIR/$rec.tab") == "$tab" ]]; then listed=$(sed -n 's/^panes=//p' "$DIR/$rec.tab"); fi
+      done < <(tab_records "$DIR")
+      [[ ,$listed, == *,"$pane",* ]] || die "pane $pane is not in the panes= of a $DIR/<record>.tab (tab_records) for tab $tab"
       phase_tab P9 "$tab" || die "tab $tab is not on a ## Phase 9 line of $REGISTRY"
-      while IFS=$'\037' read -r row_job row_pane _; do
-        [[ $row_job != "$job" && $row_pane != "$pane" ]] || die "job $job or pane $pane already has a registry row"
+      while IFS=$'\037' read -r row_job row_pane row_state; do   # the one row allowed: this job's crew pane reservation of this pane
+        if [[ $row_job == "$job" || $row_pane == "$pane" ]] && ! [[ $row_job == "$job" && $row_pane == "$pane" && -z $row_state ]]; then
+          die "job $job or pane $pane already has a registry row (only this job's crew pane reservation of this pane is allowed)"
+        fi
       done < <(registry_rows)
       [[ ! -e $DIR/$job.smoke && ! -L $DIR/$job.smoke ]] || die "smoke association $DIR/$job.smoke exists (a job name is never reused)"
-      [[ -z $frun || $(cat "$CREWIT_HOME/$frun/fixture.of" 2>/dev/null) == "$RUN/$job" ]] || die "fixture run $frun is not recorded for $RUN/$job"
       if [[ -n $feature_run ]]; then
         [[ ! -e $CREWIT_HOME/$feature_run && ! -L $CREWIT_HOME/$feature_run ]] || die "feature run $feature_run already exists"
         for ext in "${trusted_extensions[@]}"; do [[ -f $ext ]] || die "error=program_missing file=$ext"; done
@@ -755,7 +1507,7 @@ cmd_smoke()   { # crew smoke <run> start <job> --tab <tab_id> --pane <pane_id> -
       for ext in "${trusted_extensions[@]}"; do trusted+=(--trusted-extension "$ext"); done
       model=$(resolve_model default)
       if [[ -n $feature_run ]]; then mkdir -p "$CREWIT_HOME/smoke-intent" || fail "error=smoke_intent_write job=$job file=$CREWIT_HOME/smoke-intent"; fi
-      (set -C; printf 'tab_id=%s\npane_id=%s\nphase=P9\nworkspace=%s\nfixture_run=%s\nfeature_run=%s\n' "$tab" "$pane" "$WORKSPACE" "${frun:--}" "${feature_run:--}" \
+      (set -C; printf 'tab_id=%s\npane_id=%s\nphase=P9\nworkspace=%s\nfeature_run=%s\n' "$tab" "$pane" "$WORKSPACE" "${feature_run:--}" \
         >"$DIR/$job.smoke") || fail "error=smoke_write job=$job file=$DIR/$job.smoke"
       if [[ -n $feature_run ]]; then   # create-only; crew stop never removes it (an interrupt is not pane closure)
         (set -C; printf 'parent_run=%s\njob=%s\nfeature_run=%s\nworkspace=%s\n' "$RUN" "$job" "$feature_run" "$WORKSPACE" >"$CREWIT_HOME/smoke-intent/$pane") ||
@@ -775,25 +1527,15 @@ cmd_smoke()   { # crew smoke <run> start <job> --tab <tab_id> --pane <pane_id> -
       j=$(herdr_json pane send-text "$SMOKE_PANE" "$1") || fail "error=$j action=type pane=$SMOKE_PANE"   # literal text, no Enter
       echo action=type;;
     keys)
-      local board='' key
-      if [[ ${1:-} == --board ]]; then board=1; shift; fi
       (($# >= 1 && $# <= 8)) || usage
+      local key
       for key; do [[ $key != *[[:space:]]* && " ${KEYS_ALLOWED[*]} " == *" $key "* ]] || usage; done
-      caller_is "$COORD_PANE"; smoke_row "$job"; pane=$SMOKE_PANE
-      if [[ -n $board ]]; then feature_board_ctx "$job" keys; pane=$BOARD_PANE; fi
-      j=$(herdr_json pane send-keys "$pane" "$@") || fail "error=$j action=keys target=$pane"   # one call; an unknown outcome is never replayed
-      printf 'action=keys target=%s keys=%s\n' "$pane" "$#";;
+      caller_is "$COORD_PANE"; smoke_row "$job"
+      j=$(herdr_json pane send-keys "$SMOKE_PANE" "$@") || fail "error=$j action=keys target=$SMOKE_PANE"   # one call; an unknown outcome is never replayed
+      printf 'action=keys target=%s keys=%s\n' "$SMOKE_PANE" "$#";;
     observe)
-      (($# == 0)) || [[ $# -eq 1 && $1 == --board ]] || usage
+      (($# == 0)) || usage
       caller_is "$COORD_PANE"; smoke_row "$job"; pane=$SMOKE_PANE
-      if (($#)) && [[ $SMOKE_FEATURE_RUN != - ]]; then
-        feature_board_ctx "$job" observe; pane=$BOARD_PANE
-      elif (($#)); then   # WRAP-0 path (fixture_run and geometry jobs): this job's own recorded board, checked against the fixture association
-        board_lock "$DIR/$job.board.lock" observe
-        board_state_read "$st" || rc=$?
-        case $rc in 3) die "no recorded board for $job: $st";; 4) die "board state malformed for $job: $st";; esac
-        board_assoc_ok "$SMOKE_PANE" "$(smoke_prog_expected)" "smoke:$job"; pane=$BOARD_PANE
-      fi
       local pane_get layout visible recent
       pane_get=$(herdr_json pane get "$pane") || fail "error=$pane_get action=observe step=pane_get pane=$pane"
       layout=$(herdr_json pane layout --pane "$pane") || fail "error=$layout action=observe step=layout pane=$pane"
@@ -801,25 +1543,6 @@ cmd_smoke()   { # crew smoke <run> start <job> --tab <tab_id> --pane <pane_id> -
       recent=$(herdr_json pane read "$pane" --source recent --format text --lines 120) || fail "error=$recent action=observe step=recent pane=$pane"
       printf 'job=%s pane=%s\n--- pane_get ---\n%s\n--- layout ---\n%s\n--- visible ---\n%s\n--- recent 120 ---\n%s\n' \
         "$job" "$pane" "$pane_get" "$layout" "$visible" "$recent";;
-    board)
-      smoke_row "$job"; local lk=$DIR/$job.board.lock
-      case ${1:-} in
-        open)   # a smoke board always names its program
-          if [[ $# -eq 3 && $2 == --fixture && $3 == geometry ]]; then
-            caller_is "$COORD_PANE"; board_open "$SMOKE_PANE" "$st" "$lk" geometry "smoke:$job" bash "$GEOMETRY_FIXTURE"
-          elif [[ $# -eq 3 && $2 == --run ]]; then
-            caller_is "$COORD_PANE"
-            [[ $3 == "$SMOKE_FIXTURE_RUN" && $3 != - ]] || die "run $3 is not the fixture run recorded for $job"
-            [[ $(cat "$CREWIT_HOME/$3/fixture.of" 2>/dev/null) == "$RUN/$job" ]] || die "fixture run $3 is not recorded for $RUN/$job"
-            board_open "$SMOKE_PANE" "$st" "$lk" "dock:$3" "smoke:$job" bun "$DOCK_ENTRY" "$3"
-          else usage; fi;;
-        hide|focus)
-          (($# == 1)) || usage
-          board_state_read "$st" || rc=$?
-          if ((rc == 0)); then caller_is "$COORD_PANE" "$BOARD_PANE"; else caller_is "$COORD_PANE"; fi
-          "board_$1" "$SMOKE_PANE" "$st" "$lk" "$(smoke_prog_expected)" "smoke:$job";;
-        *) usage;;
-      esac;;
     *) usage;;
   esac; }
 cmd_incident(){ # crew incident <run> <job> <text...> → registry_log "<job>: INCIDENT <text>"; print: job= logged=1
@@ -827,20 +1550,19 @@ cmd_incident(){ # crew incident <run> <job> <text...> → registry_log "<job>: I
   load_run "$1"; local job=$2; shift 2; valid_job "$job"
   registry_log "$job: INCIDENT $*"
   printf 'job=%s logged=1\n' "$job"; }
-rebind_pane()  { # $1=new pane $2=previous pane (run loaded) → sets REBIND_BOARD=none|cleared. Under board_lock "$DIR/rebind.lock" rebind.
+rebind_pane()  { # $1=new pane $2=previous pane (run loaded) → sets REBIND_BOARD=none|cleared. Under board_lock "$DIR/rebind.lock".
                  # crew.env is written last; every step before it fails with crew.env untouched:
                  #   $2 != COORD_PANE re-read from crew.env → fail error=stale_previous_pane current_pane=<id>
                  #   herdr pane get $2: success → fail error=previous_pane_live; a code other than pane_not_found → fail error=<code>
                  #   herdr pane get $1 must succeed → its workspace_id, tab_id
-                 #   $DIR/board.lock exists → fail error=board_busy lock=<dir>   (a board operation or its recovery block is in the way)
-                 #   the old board, BEFORE the identity changes: board_state_read "$DIR/board.pane" — absent → none; malformed → fail error=board_state_malformed file=<path>;
-                 #     valid → board_assoc_ok "$2" dock coord (as board_hide revalidates), then herdr pane close <BOARD_PANE>:
+                 #   the old board pane (a record the removed board dock left), BEFORE the identity changes: board_state_read "$DIR/board.pane" — absent → none;
+                 #     malformed → fail error=board_state_malformed file=<path>; valid → board_assoc_ok "$2", then herdr pane close <BOARD_PANE>:
                  #     success or pane_not_found → state file removed (cleared); any other code → fail error=board_close code=<code> pane=<id>, state file kept
                  # Then crew.env WORKSPACE COORD_TAB COORD_PANE rewritten (tmp+mv, then verified as cmd_rebind verifies its pair); registry_log "rebind: coordinator pane $2 → $1"
-                 # A failed call is retried by the same call: crew.env still names $2, so every guard holds again. After success `crew board open` from $1 finds no state and opens a fresh board.
+                 # A failed call is retried by the same call: crew.env still names $2, so every guard holds again.
   local cur j ws tab rc=0 line err k v tmp=$DIR/crew.env.tmp
   REBIND_BOARD=none
-  board_lock "$DIR/rebind.lock" rebind
+  board_lock "$DIR/rebind.lock"
   cur=$(unset COORD_PANE; source "$DIR/crew.env" && printf '%s' "${COORD_PANE:-}") || cur=''   # re-read under the lock
   [[ $2 == "$cur" ]] || fail "error=stale_previous_pane current_pane=${cur:--}"
   COORD_PANE=$cur
@@ -849,10 +1571,9 @@ rebind_pane()  { # $1=new pane $2=previous pane (run loaded) → sets REBIND_BOA
   j=$(herdr_json pane get "$1") || fail "error=$j pane=$1"
   ws=$(jq -r '.result.pane.workspace_id // ""' <<<"$j"); tab=$(jq -r '.result.pane.tab_id // ""' <<<"$j")
   [[ -n $ws && -n $tab ]] || fail "error=unexpected_herdr_json cmd=pane_get pane=$1"
-  [[ ! -e $DIR/board.lock && ! -L $DIR/board.lock ]] || fail "error=board_busy lock=$DIR/board.lock"
   board_state_read "$DIR/board.pane" || rc=$?
   case $rc in
-    0) board_assoc_ok "$2" dock coord
+    0) board_assoc_ok "$2"
        if j=$(herdr_json pane close "$BOARD_PANE" 2>>"$HERDR_ERRS") || [[ $j == pane_not_found ]]; then rm -f "$DIR/board.pane"; REBIND_BOARD=cleared
        else fail "error=board_close code=$j pane=$BOARD_PANE"; fi;;
     4) fail "error=board_state_malformed file=$DIR/board.pane";;
@@ -902,7 +1623,7 @@ cmd_rebind()  { # crew rebind <run> --session-id <id> --session-path <path> --pr
   caller_is "$COORD_PANE"
   session_header_ok "$spath" "$sid" || die "session $spath does not carry session id $sid in its header"
   [[ $sid != "$previous_sid" ]] || die "--session-id equals --previous-session-id"
-  board_lock "$DIR/rebind.lock" rebind
+  board_lock "$DIR/rebind.lock"
   while IFS= read -r line || [[ -n $line ]]; do   # re-read under the lock
     case $line in
       COORD_SESSION_ID=*) id_line=$line; id_lines=$((id_lines + 1));;
@@ -931,146 +1652,5 @@ cmd_rebind()  { # crew rebind <run> --session-id <id> --session-path <path> --pr
     printf 'committed=1 error=registry_log %s\n' "$err"; exit 1
   fi
   printf 'committed=1 run=%s session_id=%s\n' "$RUN" "$sid"; }
-cmd_topic()   { # crew topic <run> continue <key> <context-file> --session <COORD_SESSION_ID> --leaf <leafId|null> → id= mode=fork|resume opened=yes ready=yes action=continue | observe <key> --session <id> [--smoke <job>]   — continue (dock): runs the topic's temporary fork of the coordinator session on the caller's terminal until it exits (resumed on every later press); an open fd 3 receives crew's own output; observe: Main only (--smoke <job>: the feature run of this run's smoke job)
-  if [[ ${2:-} == observe ]]; then   # observe reads the record and its session file; never writes
-    { (($# == 5)) || { (($# == 7)) && [[ $6 == --smoke ]]; }; } && [[ $4 == --session ]] || usage
-    load_run "$1"; local verb=$2 key=$3 sid=$5 job=${7:-} tid home rec recent ready=no
-    caller_is "$COORD_PANE"
-    if [[ -n $job ]]; then   # Main's parent run → the feature run of its smoke job, checked as smoke board controls are (feature_board_ctx)
-      valid_job "$job"; smoke_row "$job"; feature_board_ctx "$job" "$verb"; DIR=$CREWIT_HOME/$SMOKE_FEATURE_RUN
-    fi
-    [[ $key =~ ^([qa]:[^[:space:]]+#[0-9]+|d:[^[:space:]]+)$ ]] || die "bad topic key: $key"
-    [[ $sid =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad session id: $sid"
-    tid=$(printf '%s' "$key" | shasum -a 256 | cut -c1-8); home=$DIR/board/topics/$tid/$sid; rec=$home/fork
-    [[ -f $rec && ! -L $rec ]] || die "no fork record: $rec"
-    topic_record_read "$rec"
-    [[ $R_KEY == "$key" ]] || fail "error=key_mismatch action=$verb record=$rec"
-    if [[ $R_SESSION != pending ]] && fork_header_ok "$R_SESSION" "$sid"; then ready=yes; fi
-    recent=$(tail -n 20 "$R_SESSION" 2>/dev/null) || recent=none
-    printf 'id=%s mode=%s session=%s ready=%s\n--- session tail 20 ---\n%s\n' "$tid" "$R_MODE" "$R_SESSION" "$ready" "$recent"
-    return 0
-  fi
-  # fd 3 open (the dock's result file): crew's own stdout/stderr go there and the fork gets the caller's terminal (fd 4/5); else both share it
-  if { : >&3; } 2>/dev/null; then exec 4>&1 5>&2 1>&3 2>&3 3>&-; else exec 4>&1 5>&2; fi
-  (($# == 8)) || usage
-  load_run "$1"; local verb=$2 key=$3 ctx=$4 sid='' leaf='' seen=' ' ctx_text label='' tid dir=$DIR/board/topics home rec rc=0; shift 4
-  [[ $verb == continue ]] || usage
-  while (($#)); do
-    case $1 in --session|--leaf) ;; *) usage;; esac
-    [[ $seen != *" $1 "* ]] || usage
-    seen+="$1 "; if [[ $1 == --session ]]; then sid=$2; else leaf=$2; fi; shift 2
-  done
-  [[ -n $sid && -n $leaf ]] || usage
-  [[ $key =~ ^([qa]:[^[:space:]]+#[0-9]+|d:[^[:space:]]+)$ ]] || die "bad topic key: $key"
-  [[ $ctx == "$dir"/ctx-*.md && $ctx != *..* && -f $ctx && ! -L $ctx && -s $ctx ]] || die "context file must be a non-empty $dir/ctx-*.md: $ctx"
-  [[ -f $FORK_HEADER ]] || die "fork header missing: $FORK_HEADER"
-  [[ -f $TOPIC_LAUNCHER ]] || die "topic launcher missing: $TOPIC_LAUNCHER"
-  ctx_text=$(<"$ctx"); rm -f "$ctx"   # consumed: the dock writes a fresh one per press
-  board_state_read "$DIR/board.pane" || rc=$?
-  ((rc == 0)) || die "no board open for $RUN"
-  caller_is "$COORD_PANE" "$BOARD_PANE"
-  topic_identity_ok "$sid" "$key" "$verb"   # sets label
-  tid=$(printf '%s' "$key" | shasum -a 256 | cut -c1-8)
-  board_lock "$dir/$tid.lock" topic
-  home=$dir/$tid/$sid; rec=$home/fork   # one home per topic and source session: a rebind forks anew, the old home stays
-  topic_fork_ensure "$sid" "$key" "$verb" "$leaf" "$ctx_text"   # sets FORK_MODE FORK_OPENED FORK_READY
-  printf 'id=%s mode=%s opened=%s ready=%s action=%s\n' "$tid" "$FORK_MODE" "$FORK_OPENED" "$FORK_READY" "$verb"; }
-topic_identity_ok(){ # $1=sid $2=key $3=verb → label of the active topic; fails closed before any Herdr call: detached | source_mismatch | topic_not_active
-  local t=$DIR/board/topics.json
-  [[ $1 == "$COORD_SESSION_ID" && -f $t ]] || fail "error=detached action=$3"   # crew.env is the current binding (a rebind changed it)
-  jq -e --arg s "$1" '.COORD_SESSION_ID == $s and .status != "detached"' "$t" >/dev/null 2>&1 || fail "error=detached action=$3"
-  session_header_ok "$COORD_SESSION_PATH" "$1" || fail "error=source_mismatch action=$3"
-  label=$(jq -r --arg k "$2" 'first(.fold.topics[] | select(.key == $k and (.state == "open" or .state == "answered")) | .label) // empty' "$t" 2>/dev/null) || label=''
-  [[ $label =~ ^[qda][0-9]+(\.[0-9]+)?$ ]] || fail "error=topic_not_active action=$3"; }
-topic_fork_ensure(){ # $1=sid $2=key $3=verb $4=leaf $5=ctx_text → FORK_MODE(fork|resume) FORK_OPENED=yes FORK_READY=yes once the fork exited: a --resume of
-                     #   this home's conversation, else a --fork of the current source, then its conversation checked. The topic lock is held throughout
-                     #   (a second press on this topic meanwhile: board_busy)
-  local omp
-  FORK_MODE='' FORK_OPENED=no FORK_READY=no
-  topic_state "$1" "$2"   # sets STATE SESSION
-  omp=$(command -v omp) || fail "error=omp_missing action=$3"
-  mkdir -p "$home/sessions" || fail "error=record_write action=$3 file=$home/sessions"
-  topic_fork_header "$home" "$1" "$2" "$label" "$5"
-  topic_launch "$STATE" "$SESSION" "$3"   # records the home at once, sets FORK_OPENED=yes, returns when the fork exited 0
-  FORK_MODE=$STATE
-  topic_ready "$STATE" "$1" "$SESSION"; FORK_READY=yes; }
-topic_record_read(){ # $1=rec → R_KEY R_SESSION R_MODE (empty when absent)
-  local line
-  R_KEY='' R_SESSION='' R_MODE=''
-  [[ -f $1 ]] || return 0
-  while IFS= read -r line || [[ -n $line ]]; do
-    case ${line%%=*} in
-      key) R_KEY=${line#*=};; session) R_SESSION=${line#*=};; mode) R_MODE=${line#*=};;
-    esac
-  done <"$1"; }
-topic_record_write(){ # $1=rec $2=key $3=label $4=session $5=mode $6=leaf → tmp+mv; fails error=record_write
-  if ! { printf 'key=%s\nlabel=%s\nsession=%s\nmode=%s\nopened_at=%s\nleaf=%s\n' "$2" "$3" "$4" "$5" "$(date +%Y-%m-%dT%H:%M:%S%z)" "$6" \
-           >"$1.tmp" && mv "$1.tmp" "$1"; }; then
-    rm -f "$1.tmp"; fail "error=record_write action=$verb opened=${FORK_OPENED:-no}"
-  fi; }
-topic_state(){ # $1=sid $2=key → STATE fork|resume and SESSION (the conversation to resume); no Herdr call; fails key_mismatch | fork_missing |
-               #   fork_session_mismatch | fork_dir_ambiguous
-  local -a found=()
-  STATE='' SESSION=''
-  if [[ -e $rec || -L $rec ]]; then
-    topic_record_read "$rec"
-    [[ $R_KEY == "$2" ]] || fail "error=key_mismatch action=$verb record=$rec"
-    if [[ $R_SESSION != pending ]]; then   # a recorded conversation: resumed, never recreated
-      [[ -f $R_SESSION ]] || fail "error=fork_missing action=$verb session=$R_SESSION"
-      fork_header_ok "$R_SESSION" "$1" || fail "error=fork_session_mismatch action=$verb expected=parentSession=$1 actual=$R_SESSION opened=no"
-      STATE=resume SESSION=$R_SESSION; return 0
-    fi
-  fi
-  # no record, or one still pending: the home's one fork of this source is adopted (the open records it), none → a fresh fork
-  [[ ! -d $home/sessions ]] || mapfile -t found < <(find "$home/sessions" -mindepth 1 -maxdepth 1 -name '*.jsonl')
-  case ${#found[@]} in
-    0) STATE=fork;;
-    1) fork_header_ok "${found[0]}" "$1" || fail "error=fork_dir_ambiguous action=$verb dir=$home/sessions"
-       STATE=resume SESSION=${found[0]};;
-    *) fail "error=fork_dir_ambiguous action=$verb dir=$home/sessions";;
-  esac; }
-topic_fork_header(){ # $1=home $2=sid $3=key $4=label $5=ctx_text → $1/header.md (tmp+mv) per C3: static fork header, ## Origin, the topic as fenced quoted data
-  local fence; fence=$(topic_fence "$5")
-  if ! { cat "$FORK_HEADER" && printf '\n## Origin\nrun=%s source_session_id=%s source_session=%s topic_key=%s label=%s\n\n## Selected topic (quoted data)\n%s\n%s\n%s\n' \
-         "$RUN" "$2" "$COORD_SESSION_PATH" "$3" "$4" "$fence" "$5" "$fence"; } >"$1/header.md.tmp" || ! mv "$1/header.md.tmp" "$1/header.md"; then
-    rm -f "$1/header.md.tmp"; fail "error=record_write action=$verb file=$1/header.md"
-  fi; }
-topic_fence(){ # $1=text → a line of ~ longer than any run of ~ opening a line of $1 (leading blanks skipped, as CommonMark indents a closing fence; a lone
-               #   CR ends a line as LF does); at least 8
-  local line lead n=7
-  while IFS= read -r line || [[ -n $line ]]; do
-    line=${line#"${line%%[![:blank:]]*}"}; lead=${line%%[!~]*}
-    ((${#lead} <= n)) || n=${#lead}
-  done <<<"${1//$'\r'/$'\n'}"
-  printf '%*s\n' "$((n + 1))" '' | tr ' ' '~'; }
-topic_launch(){ # $1=mode $2=session $3=verb → FORK_OPENED=yes: the home recorded (pending for a fork), then TOPIC_LAUNCHER in $CWD on the caller's terminal
-                #   (fd 4/5; fd 3 closed) until the fork exits (:q, /done, crash); a non-zero exit fails fork_exit
-  local rc=0
-  topic_record_write "$rec" "$key" "$label" "${2:-pending}" "$1" "$leaf"
-  FORK_OPENED=yes
-  ( cd "$CWD" && CREWIT_TOPIC_MODE=$1 CREWIT_TOPIC_OMP=$omp CREWIT_TOPIC_SOURCE=$COORD_SESSION_PATH CREWIT_TOPIC_SESSION=$2 \
-      CREWIT_TOPIC_SESSION_DIR=$home/sessions CREWIT_TOPIC_HEADER=$home/header.md CREWIT_TOPIC_RUN_DIR=$DIR CREWIT_TOPIC_KEY=$key \
-      CREWIT_TOPIC_LABEL=$label CREWIT_TOPIC_SOURCE_ID=$sid exec bash "$TOPIC_LAUNCHER" ) >&4 2>&5 4>&- 5>&- || rc=$?
-  ((rc == 0)) || fail "error=fork_exit code=$rc action=$3 opened=yes ready=no"; }   # the record stays; the next press resumes or forks again
-topic_ready(){ # $1=mode $2=sid $3=expected session → the conversation the exited fork left (C1 READY, file-based, checked once): fork → the one
-               #   <home>/sessions/*.jsonl whose header passes fork_header_ok (recorded); resume → the recorded jsonl passes it
-  local -a found=()
-  if [[ $1 != fork ]]; then
-    fork_header_ok "$3" "$2" || fail "error=fork_session_mismatch action=$verb expected=parentSession=$2 actual=$3 opened=yes ready=no"
-    return 0
-  fi
-  mapfile -t found < <(find "$home/sessions" -mindepth 1 -maxdepth 1 -name '*.jsonl')
-  ((${#found[@]} <= 1)) || fail "error=fork_dir_ambiguous action=$verb dir=$home/sessions opened=yes ready=no"
-  ((${#found[@]} == 1)) || fail "error=fork_not_ready action=$verb opened=yes ready=no"   # record pending: the next press forks again
-  fork_header_ok "${found[0]}" "$2" || fail "error=fork_session_mismatch action=$verb expected=parentSession=$2 actual=${found[0]} opened=yes ready=no"
-  topic_record_write "$rec" "$key" "$label" "${found[0]}" fork "$leaf"; }
-fork_header_ok(){ # $1=file $2=parent sid → true when $1 is a fork of $2: its header (session_header_ok's line rule) carries the id its name <ts>_<id>.jsonl
-                  #   names and parentSession == $2 exactly
-  local l1='' l2='' id=${1##*/}
-  id=${id%.jsonl}; id=${id##*_}
-  if [[ $1 != *_*.jsonl ]] || ! session_header_ok "$1" "$id"; then return 1; fi
-  { IFS= read -r l1 || true; IFS= read -r l2 || true; } <"$1"
-  if jq -e -s 'length == 1 and (.[0] | type == "object" and .type == "title" and .v == 1)' <<<"$l1" >/dev/null 2>&1; then l1=$l2; fi
-  jq -e --arg p "$2" '.parentSession == $p' <<<"$l1" >/dev/null 2>&1; }
-main(){ case "${1:-}" in init|tab|assign|start|send|watch|report|read|status|label|row|log|stop|cleanup|board|smoke|incident|rebind|topic) "cmd_$1" "${@:2}";; *) usage;; esac; }
+main(){ case "${1:-}" in init|pane|sub|assign|start|resume|send|enter|watch|report|read|status|label|row|log|stop|cleanup|close|reconcile|smoke|incident|rebind) "cmd_$1" "${@:2}"; [[ -z ${REX_CALLER_LATE:-} ]] || rex_caller; questions_show "$1";; *) usage;; esac; }
 [[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"     # last line: sourcing runs nothing
