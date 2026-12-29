@@ -81,6 +81,9 @@ lock_id, lock_codes = actions("ksmserver")["Lock Session"]
 if key("Meta+Ctrl+Q") not in lock_codes:
     set_codes(lock_id, lock_codes + [key("Meta+Ctrl+Q")])
 
+# Lock screen: offer the YubiKey as its own unlock method, which needs no Enter first. Uses /etc/pam.d/kde-u2f.
+config("kscreenlockerrc", "Authenticators", Universal2Factor="true")
+
 # Key repeat 10% faster than the fast end of both macOS sliders (225 ms, 33/s)
 config("kcminputrc", "Keyboard", KeyRepeat="repeat", RepeatDelay="205", RepeatRate="36")
 
